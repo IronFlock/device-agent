@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"reagent/appstorage"
 	"reagent/common"
 	"reagent/config"
 	"reagent/container"
@@ -1076,6 +1077,10 @@ func (s *WampSession) UpdateRemoteDeviceStatus(status DeviceStatus) error {
 	// The host's last crash (last_crash; see crashrecovery.StatsFields): the
 	// host restarts by itself, so nobody would notice otherwise.
 	maps.Copy(statsDict, crashrecovery.StatsFields())
+
+	// What each installed app takes on this disk (app_storage; see
+	// appstorage.StatsFields), for the app's storage view.
+	maps.Copy(statsDict, appstorage.StatsFields())
 
 	// Docker daemon health, probed live at send time so the payload is
 	// truthful even for outages nothing else has noticed yet (a hung daemon,
