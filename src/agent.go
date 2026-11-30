@@ -7,7 +7,9 @@ import (
 	"os"
 	"reagent/api"
 	"reagent/apps"
+	"reagent/appstorage"
 	"reagent/benchmark"
+	"reagent/common"
 	"reagent/config"
 	"reagent/container"
 	"reagent/crashrecovery"
@@ -459,6 +461,32 @@ func NewAgent(generalConfig *config.Config) (agent *Agent) {
 		diskGuard.CheckNow()
 		safe.Go(func() { diskGuard.Run(context.Background()) })
 	}
+
+	// What each installed app takes on this device's disk (its volumes, its
+	// folders, its containers' writable layers), measured every 30 minutes
+	// and carried in the device stats for the app's storage view.
+	safe.Go(func() {
+		appstorage.Run(context.Background(), container, appstorage.Config{
+			AppsDirectory:  cliArgs.AppsDirectory,
+			AppsComposeDir: cliArgs.AppsComposeDir,
+			AppsSharedDir:  cliArgs.AppsSharedDir,
+			AgentDir:       cliArgs.AgentDir,
+			Apps: func() ([]appstorage.App, error) {
+				payloads, err := appStore.GetRequestedStates()
+				if err != nil {
+					return nil, err
+				}
+				prod := make([]appstorage.App, 0, len(payloads))
+				for _, p := range payloads {
+					if p.Stage == common.PROD {
+						prod = append(prod, appstorage.App{AppKey: p.AppKey, AppName: p.AppName})
+					}
+				}
+				return prod, nil
+			},
+			Paused: diskguard.IsEmergency,
+		})
+	})
 
 	// Reconcile local app state against the Docker daemon. fatal=true keeps
 	// the historical behavior (die and let the supervisor restart us); the

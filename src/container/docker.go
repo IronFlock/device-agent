@@ -10,6 +10,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 
+	"github.com/docker/docker/api/types"
 	dockerbuild "github.com/docker/docker/api/types/build"
 
 	"github.com/docker/docker/api/types/image"
@@ -418,6 +419,69 @@ func (docker *Docker) PruneDanglingImages(ctx context.Context) (string, error) {
 	}
 
 	return string(output), nil
+}
+
+// DiskUsageVolume is one volume of the daemon's disk-usage report. Size is
+// -1 when the daemon does not know it (a volume driver other than local).
+type DiskUsageVolume struct {
+	Name   string
+	Labels map[string]string
+	Size   int64
+}
+
+// DiskUsageMount is one mount of a container: Type "volume" carries the
+// volume's Name, Type "bind" the host Source.
+type DiskUsageMount struct {
+	Type   string
+	Name   string
+	Source string
+}
+
+// DiskUsageContainer is one container of the daemon's disk-usage report.
+// SizeRw is the size of its writable layer: what it wrote outside its mounts.
+type DiskUsageContainer struct {
+	Names  []string
+	Labels map[string]string
+	SizeRw int64
+	Mounts []DiskUsageMount
+}
+
+// DiskUsage is the daemon's disk-usage report (docker system df -v) for
+// volumes and containers. The daemon computes it by walking every volume and
+// every writable layer, which takes long on slow disks: call it rarely and
+// with a deadline.
+func (docker *Docker) DiskUsage(ctx context.Context) ([]DiskUsageVolume, []DiskUsageContainer, error) {
+	report, err := docker.client.DiskUsage(ctx, types.DiskUsageOptions{
+		Types: []types.DiskUsageObject{types.VolumeObject, types.ContainerObject},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	volumes := make([]DiskUsageVolume, 0, len(report.Volumes))
+	for _, v := range report.Volumes {
+		if v == nil {
+			continue
+		}
+		size := int64(-1)
+		if v.UsageData != nil {
+			size = v.UsageData.Size
+		}
+		volumes = append(volumes, DiskUsageVolume{Name: v.Name, Labels: v.Labels, Size: size})
+	}
+
+	containers := make([]DiskUsageContainer, 0, len(report.Containers))
+	for _, c := range report.Containers {
+		if c == nil {
+			continue
+		}
+		mounts := make([]DiskUsageMount, 0, len(c.Mounts))
+		for _, m := range c.Mounts {
+			mounts = append(mounts, DiskUsageMount{Type: string(m.Type), Name: m.Name, Source: m.Source})
+		}
+		containers = append(containers, DiskUsageContainer{Names: c.Names, Labels: c.Labels, SizeRw: c.SizeRw, Mounts: mounts})
+	}
+	return volumes, containers, nil
 }
 
 // VolumeResult is the subset of a Docker volume the callers need to decide
