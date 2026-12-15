@@ -55,6 +55,11 @@ func TestCapabilityDefaultsToCapable(t *testing.T) {
 
 func TestTunnelCapableOnlyFalseWhenUnavailable(t *testing.T) {
 	m := newCapabilityTestManager(t)
+	// Keep the capability publish off frpc's admin API, as in
+	// TestSetCapabilityRunsOnAvailableOnTransition: the refused connection
+	// would re-supervise frpc, which flips the capability to Unavailable
+	// behind the test's back.
+	m.configBuilder.yamlConfig.WebServer = nil
 
 	m.setCapability(CapabilityStarting, nil)
 	assert.True(t, m.TunnelCapable(), "starting is still capable")
@@ -121,6 +126,11 @@ func TestSetCapabilityRunsOnAvailableOnTransition(t *testing.T) {
 
 func TestBecomingAvailableClearsLastErr(t *testing.T) {
 	m := newCapabilityTestManager(t)
+	// Keep the capability publish off frpc's admin API, as in
+	// TestSetCapabilityRunsOnAvailableOnTransition: the refused connection
+	// would re-supervise frpc, which flips the capability to Unavailable
+	// behind the test's back.
+	m.configBuilder.yamlConfig.WebServer = nil
 	m.setCapability(CapabilityUnavailable, errors.New("boom"))
 	m.setCapability(CapabilityAvailable, nil)
 

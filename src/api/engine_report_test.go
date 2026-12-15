@@ -10,6 +10,7 @@ import (
 	"reagent/release"
 	"reagent/testutil/fakes"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +145,13 @@ func engineExternal(t *testing.T, answer engineAnswer) (*External, *reportMessen
 	return ex, m, read
 }
 
+// setDuration sets one of the package's durations for the test.
+func setDuration(t *testing.T, v *atomic.Int64, d time.Duration) {
+	t.Helper()
+	restore := v.Swap(int64(d))
+	t.Cleanup(func() { v.Store(restore) })
+}
+
 // settle waits until the engine has been read reads times and no read runs.
 func settle(t *testing.T, ex *External, read *fakeEngineRead, reads int) {
 	t.Helper()
@@ -184,9 +192,7 @@ func TestDeviceReportLeavesAnUnknownEngineOut(t *testing.T) {
 		"nothing read yet, nil": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			restore := engineReadTimeout
-			engineReadTimeout = 50 * time.Millisecond
-			t.Cleanup(func() { engineReadTimeout = restore })
+			setDuration(t, engineReadTimeout, 50*time.Millisecond)
 			ex, m, _ := engineExternal(t, answer)
 			if name == "nothing read yet, nil" {
 				ex.Engine = nil
@@ -210,9 +216,7 @@ func TestDeviceReportLeavesAnUnknownEngineOut(t *testing.T) {
 // A hung daemon holds up no report: the connect's report goes out at once,
 // without the engine, while the read waits out its timeout.
 func TestHungDockerHoldsUpNoReport(t *testing.T) {
-	restore := engineReadTimeout
-	engineReadTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { engineReadTimeout = restore })
+	setDuration(t, engineReadTimeout, 300*time.Millisecond)
 	ex, m, read := engineExternal(t, engineAnswer{hang: true})
 
 	done := make(chan struct{})
@@ -335,9 +339,7 @@ func TestResendWaitsForTheConnectReport(t *testing.T) {
 
 // The wait for a connect's report is bounded.
 func TestResendWaitIsBounded(t *testing.T) {
-	restore := connectReportWait
-	connectReportWait = 50 * time.Millisecond
-	t.Cleanup(func() { connectReportWait = restore })
+	setDuration(t, connectReportWait, 50*time.Millisecond)
 	ex, m, _ := engineExternal(t, engineAnswer{info: armv7Engine})
 	ex.Engine.Refresh()
 	release := m.holdNext()

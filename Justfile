@@ -1,7 +1,7 @@
 # IronFlock device management agent (device-agent). Run `just` to list recipes.
 
 ROOT_DIR := justfile_directory()
-FRP_VERSION := "0.71.1"
+FRP_VERSION := "0.72.1"
 MOCKERY_VERSION := "v3.9.0"
 GOVULNCHECK_VERSION := "v1.9.0"
 CYCLONEDX_GOMOD_VERSION := "v1.12.0"
@@ -194,11 +194,20 @@ codesign-check-published:
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     curl -fsS --retry 3 -o "$work/device-agent.exe" "$base/windows/amd64/$version/device-agent.exe"
-    curl -fsS --retry 3 -o "$work/frpc.exe" "$base/frpc/windows/amd64/$frp/frpc.exe"
+    files=("$work/device-agent.exe")
+    # A change of FRP_VERSION publishes its frpc only with the release, which
+    # checks the newly signed frpc before it publishes it (release.yml).
+    # Until then nothing is published under the new version: 404, nothing to check.
+    status=$(curl -sS --retry 3 -o "$work/frpc.exe" -w '%{http_code}' "$base/frpc/windows/amd64/$frp/frpc.exe")
+    case "$status" in
+        200) files+=("$work/frpc.exe") ;;
+        404) echo "frpc $frp is not published yet; its release checks it after signing" ;;
+        *) echo "error: frpc $frp: HTTP $status" >&2; exit 1 ;;
+    esac
     # Quoted, and as a POSIX path under Git Bash: on Windows the path has backslashes.
     just_bin={{quote(just_executable())}}
     if command -v cygpath >/dev/null 2>&1; then just_bin=$(cygpath -u "$just_bin"); fi
-    "$just_bin" codesign-check "$work/device-agent.exe" "$work/frpc.exe"
+    "$just_bin" codesign-check "${files[@]}"
 
 # What `publish` requires when it runs by hand (release.yml makes them per build).
 # Generate the SBOM of every agent binary in build/.

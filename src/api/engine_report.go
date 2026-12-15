@@ -8,18 +8,27 @@ import (
 	"reagent/messenger/topics"
 	"reagent/safe"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
 )
 
 // engineReadTimeout bounds one read of the Docker engine's platform and
-// version. A var for the tests.
-var engineReadTimeout = 10 * time.Second
+// version. Settable for the tests, and atomic: a test sets it while a read a
+// previous test started in the background may still run.
+var engineReadTimeout = durationVar(10 * time.Second)
 
 // connectReportWait bounds how long a background report waits for a connect
-// report in flight. A var for the tests.
-var connectReportWait = 30 * time.Second
+// report in flight. Settable for the tests, atomic like engineReadTimeout.
+var connectReportWait = durationVar(30 * time.Second)
+
+// durationVar is a time.Duration that can be set while it is read.
+func durationVar(d time.Duration) *atomic.Int64 {
+	v := new(atomic.Int64)
+	v.Store(int64(d))
+	return v
+}
 
 // deviceReportCalls lets one background device report at a time reach the
 // platform: two at once race for the device's row, and the one that loses is
@@ -176,7 +185,7 @@ func (e *EngineReport) readOnce() (info container.EngineInfo, err error) {
 			err = fmt.Errorf("reading the Docker engine panicked: %v", r)
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), engineReadTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(engineReadTimeout.Load()))
 	defer cancel()
 	return e.read(ctx)
 }
@@ -258,7 +267,7 @@ func (ex *External) sendBackgroundReport(timeout time.Duration, extra common.Dic
 // dropped. Errors are logged; the next read after a connect or a daemon
 // transition tries again.
 func (ex *External) ResendDeviceReport() {
-	connectReports.wait(connectReportWait)
+	connectReports.wait(time.Duration(connectReportWait.Load()))
 	if err := ex.sendBackgroundReport(osReleaseReportTimeout, nil); err != nil {
 		log.Warn().Err(err).Msg("failed to report the Docker engine to the backend")
 	}

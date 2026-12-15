@@ -12,7 +12,7 @@ import (
 // FRP_VERSION is the frpc version built from the frp/ module (frp/go.mod).
 // It must match the tunnel server's frp version (scripts/check-frp-version.sh
 // checks this repository; the tunnel repository is kept equal by hand).
-const FRP_VERSION = "0.71.1"
+const FRP_VERSION = "0.72.1"
 
 // frpcBinary holds the embedded frpc binary for the target platform
 // The actual binary path is determined at build time based on GOOS/GOARCH
