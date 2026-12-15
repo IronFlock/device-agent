@@ -128,6 +128,11 @@ bytes a release builds are usually not the bytes that ship.
 
 ## Remediation status
 
+- **2026-12-15:** frpc **0.71.1 → 0.72.1** (built from source), `x/net` v0.65.0,
+  `x/crypto` v0.61.0. govulncheck on the built `frpc` and `frps`: only the Go standard
+  library findings of the toolchain in `frp/go.mod` (`go 1.27.4`), which the Go 1.27.5
+  bump clears. A new `FRP_VERSION` also means a new signed Windows `frpc.exe` is
+  published with the next release (`scripts/publish-frpc.sh`).
 - **2026-10-22:** Go **1.27.3** (GO-2026-6809), `x/net` v0.61.0, `x/crypto` v0.58.0, and
   frpc **0.71.1 built from source** instead of the downloaded release binary (the
   downloaded 0.71.0 carried 26 reachable findings from its older Go and `x/*`

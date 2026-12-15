@@ -1,7 +1,7 @@
 # IronFlock device management agent (device-agent). Run `just` to list recipes.
 
 ROOT_DIR := justfile_directory()
-FRP_VERSION := "0.71.1"
+FRP_VERSION := "0.72.1"
 MOCKERY_VERSION := "v3.9.0"
 GOVULNCHECK_VERSION := "v1.9.0"
 CYCLONEDX_GOMOD_VERSION := "v1.12.0"
