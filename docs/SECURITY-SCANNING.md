@@ -128,6 +128,10 @@ bytes a release builds are usually not the bytes that ship.
 
 ## Remediation status
 
+- **2026-12-15:** Go **1.27.5** (`src/go.mod`, `frp/go.mod`, the builder `Dockerfile`):
+  GO-2026-7037, -7038, -7039, -7049, -7051, -7052; `x/net` v0.64.0 in `src` (GO-2026-7051,
+  -7052); `go-jose` v4.1.9 in `frp` (GO-2026-6810 to -6813). GO-2026-7067 in
+  `github.com/docker/docker` is daemon-side and has a VEX statement (below).
 - **2026-12-15:** frpc **0.71.1 → 0.72.1** (built from source), `x/net` v0.65.0,
   `x/crypto` v0.61.0. govulncheck on the built `frpc` and `frps`: only the Go standard
   library findings of the toolchain in `frp/go.mod` (`go 1.27.4`), which the Go 1.27.5
@@ -141,7 +145,7 @@ bytes a release builds are usually not the bytes that ship.
   positive.
 - **Go standard-library CVEs** (the bulk of our findings — `crypto/tls`, `crypto/x509`,
   `net/url`, `net/http`, …) are fixed by the **Go toolchain**. `src/go.mod`'s `go` line
-  and the builder `Dockerfile` (`golang:1.27.3-alpine`) pin it; CI's `setup-go`
+  and the builder `Dockerfile` (`golang:1.27.5-alpine`) pin it; CI's `setup-go`
   reads `go.mod`. Bump the toolchain as new ones are disclosed — this is not a one-time
   fix. On **2026-09-11** the pin moved `go1.26.4` → `go1.27.1`, clearing 6 stdlib CVEs
   (`net/url`, `crypto/tls` ×2, `net/http` ×2, `encoding/asn1`) that had been disclosed
@@ -177,6 +181,11 @@ is nothing left that a dependency bump can clear. Five are in `github.com/docker
   reports them at module level only (no vulnerable symbol is called). Since 2026-11-04 they
   carry VEX statements too, so the report and the Security tab agree. Where they matter is
   the Docker Engine installed on the device, which the agent does not ship.
+- **GO-2026-7067** (frames injected into encrypted Swarm overlay networks, 2026-12-15) is
+  the daemon's overlay network driver. The advisory names no vulnerable symbol, so
+  govulncheck reports every call into the 23 docker packages the agent links
+  (`api/types/*`, `client`, `pkg/stdcopy`), none of which is daemon or network code
+  (`go list -deps`). VEX statement since 2026-12-15.
 - There is **no fix in `github.com/docker/docker`** (all versions affected, incl. v28.x); the
   fix lives only in the renamed, still-**beta** module `github.com/moby/moby/v2` (as of
   2026-09-11: `v2.0.0-beta.23`, still no stable release).
@@ -193,4 +202,4 @@ Revisit when `github.com/moby/moby/v2` reaches a stable release (then migrate th
 
 1. ~~Report-only → gating~~ — blocking since 2026-10-22.
 2. Migrate the Docker SDK to `github.com/moby/moby/v2` once it is stable; then drop the
-   five moby VEX statements.
+   six moby VEX statements.
