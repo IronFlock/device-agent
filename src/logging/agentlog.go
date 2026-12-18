@@ -110,6 +110,10 @@ func QueryAgentLog(query AgentLogQuery) (AgentLogResult, error) {
 	var lastStamp time.Time
 	lastRank := defaultLevelRank
 
+	// Set while the lines being read were written by an agent from before the
+	// current log format (isOldFormatLine). Its raw lines go with its entries.
+	oldFormat := false
+
 	for _, path := range files {
 		file, openErr := os.Open(path)
 		if openErr != nil {
@@ -130,10 +134,15 @@ func QueryAgentLog(query AgentLogQuery) (AgentLogResult, error) {
 			}
 
 			rendered, stamp, rank, parsed := renderAgentLogLine(raw)
-			if parsed {
+			switch {
+			case parsed:
+				oldFormat = false
 				lastStamp = stamp
 				lastRank = rank
-			} else {
+			case oldFormat || isOldFormatLine(raw):
+				oldFormat = true
+				continue
+			default:
 				stamp = lastStamp
 				rank = lastRank
 			}
@@ -215,11 +224,28 @@ func renderAgentLogLine(raw string) (string, time.Time, int, bool) {
 	return builder.String(), stamp, rank, true
 }
 
+// isOldFormatLine reports whether raw is an entry of an agent that still wrote
+// "time" as a Unix number. An update and the move to the current layout keep
+// the log, so such entries can sit in front of the current agent's own. They
+// are not part of its log: without a date this reader knows, they would pass
+// every time window and head every answer.
+func isOldFormatLine(raw string) bool {
+	var entry struct {
+		Time  *float64 `json:"time"`
+		Level *string  `json:"level"`
+	}
+	return json.Unmarshal([]byte(raw), &entry) == nil && entry.Time != nil && entry.Level != nil
+}
+
+// rotationTimeFormat is the timestamp lumberjack puts into a backup's name.
+const rotationTimeFormat = "2006-01-02T15-04-05.000"
+
 // agentLogFiles lists the active log file and its rotations, oldest first.
 //
 // lumberjack names a backup "<name>-<timestamp><ext>" in the same directory, so
 // the rotations sort chronologically by name. Reading them before the active
 // file means a `since` that predates the last rotation still finds its lines.
+// A file that only shares the prefix is not a rotation, by lumberjack's own rule.
 func agentLogFiles(path string) ([]string, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("no agent log path configured")
@@ -248,9 +274,17 @@ func agentLogFiles(path string) ([]string, error) {
 		if name == base {
 			continue
 		}
-		if strings.HasPrefix(name, prefix+"-") && strings.HasSuffix(name, ext) {
-			backups = append(backups, filepath.Join(dir, name))
+		stamp, found := strings.CutPrefix(name, prefix+"-")
+		if !found {
+			continue
 		}
+		if stamp, found = strings.CutSuffix(stamp, ext); !found {
+			continue
+		}
+		if _, err := time.Parse(rotationTimeFormat, stamp); err != nil {
+			continue
+		}
+		backups = append(backups, filepath.Join(dir, name))
 	}
 
 	sort.Strings(backups)

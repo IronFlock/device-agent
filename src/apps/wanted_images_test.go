@@ -62,6 +62,23 @@ func TestWantedAppImages(t *testing.T) {
 	assert.False(t, wanted["localhost:15001/apps/prod_arm64_7_plant_1:1.1.0"], "an older version is not kept")
 }
 
+// A build tags the development image without a version, and Docker lists it
+// as :latest (buildDevApp).
+func TestWantedAppImagesKeepsTheDevelopmentImage(t *testing.T) {
+	names := common.StageBasedResult{
+		Prod: "localhost:15001/apps/prod_arm64_3_meter",
+		Dev:  "localhost:15001/apps/dev_arm64_3_meter",
+	}
+	dev := common.TransitionPayload{AppKey: 3, AppName: "meter", Stage: common.DEV, RegistryImageName: names}
+	prod := dev
+	prod.Stage, prod.PresentVersion = common.PROD, "1.0.0"
+
+	assert.True(t, WantedAppImages(nil, []common.TransitionPayload{dev})[names.Dev+":latest"])
+	assert.True(t, WantedAppImages(nil, []common.TransitionPayload{prod, dev})[names.Dev+":latest"])
+	// not installed as a development app: its old build can go
+	assert.False(t, WantedAppImages(nil, []common.TransitionPayload{prod})[names.Dev+":latest"])
+}
+
 func TestWantedAppImagesWithoutCompose(t *testing.T) {
 	wanted := WantedAppImages(nil, []common.TransitionPayload{{
 		RegistryImageName: common.StageBasedResult{Prod: "localhost:15001/apps/prod_amd64_3_meter"},

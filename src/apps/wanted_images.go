@@ -9,7 +9,8 @@ import (
 // WantedAppImages is every image tag (repo:tag) the apps on the device still
 // need, which the disk guard never reclaims: for each app its single image in
 // both stages at its present and newest version, under the agent's own name
-// and under the name the platform gave for that version, and every service image of
+// and under the name the platform gave for that version, the image a
+// development app is built as, and every service image of
 // its Compose definitions, the one it runs and the one an update brings. A
 // Compose image is named the way the agent pulls it (resolveComposeStoreImages
 // moves the app's own store images onto this device's registry) and as it
@@ -28,6 +29,12 @@ func WantedAppImages(reswarmConfig *config.ReswarmConfig, payloads []common.Tran
 				}
 			}
 		}
+		// The image a development app's build makes carries no version
+		// (buildDevApp), so Docker lists it as :latest.
+		if tag := imageTag(p.RegistryImageName.Dev); p.Stage == common.DEV && tag != "" {
+			wanted[tag] = true
+		}
+
 		// and under the names the platform gave for them (prodImageFor), and
 		// the one the device recorded pulling or running it under
 		for _, version := range []string{p.PresentVersion, p.NewestVersion, p.Version} {
