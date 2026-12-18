@@ -1017,7 +1017,7 @@ func (sm *StateMachine) computeContainerConfigs(payload common.TransitionPayload
 			// the name recorded for the version, else the agent's own
 			log.Debug().Err(err).Msgf("could not look for the image %s", fullImageNameWithTag)
 		case !imageFound:
-			log.Error().Msgf("Image %s was not found, pulling......", fullImageNameWithTag)
+			log.Info().Msgf("Image %s is not on the device yet, pulling...", fullImageNameWithTag)
 			pullErr := sm.pullApp(payload, app)
 			if pullErr != nil {
 				return nil, nil, pullErr

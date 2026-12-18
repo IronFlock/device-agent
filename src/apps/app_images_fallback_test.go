@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"reagent/testutil/fakes"
 	"reagent/testutil/mocks"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -169,6 +172,26 @@ func TestStartWithTheRecordedName(t *testing.T) {
 		stored.PresentImageName = "prod_" + imgOtherArch() + "_1953_myapp:2.0.0"
 		image, _ := start(t, stored, imgIndex("2.0.0"), onlyLocal(imgIndex("2.0.0")))
 		assert.Equal(t, imgIndex("2.0.0"), image)
+	})
+
+	t.Run("not on the device yet: pulled, which is no error", func(t *testing.T) {
+		var logged bytes.Buffer
+		prevLogger := log.Logger
+		log.Logger = zerolog.New(&logged)
+		t.Cleanup(func() { log.Logger = prevLogger })
+
+		sm, mc, st, cfg, app := imgHarness(t, common.REMOVED, "2.0.0")
+		payload := imgPayload(cfg, "2.0.0", "2.0.0")
+		imgStore(t, st, payload)
+		mc.EXPECT().GetImage(mock.Anything, mock.Anything, mock.Anything).Return(containerpkg.ImageResult{}, imageNotFound())
+		mc.EXPECT().HandleRegistryLogins(mock.Anything).Return(nil).Once()
+		mc.EXPECT().Pull(mock.Anything, imgOwn("2.0.0"), mock.Anything).Return(fwdDockerStream(), nil).Once()
+		fwdAllowLogs(mc)
+
+		_, _, err := sm.computeContainerConfigs(payload, app)
+		require.NoError(t, err)
+		assert.Contains(t, logged.String(), `"level":"info","message":"Image `+imgOwn("2.0.0")+` is not on the device yet, pulling`)
+		assert.NotContains(t, logged.String(), `"level":"error"`)
 	})
 
 	t.Run("after the fallback: the agent's own name, recorded", func(t *testing.T) {

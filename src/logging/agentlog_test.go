@@ -124,6 +124,51 @@ func TestQueryAgentLog(t *testing.T) {
 		assert.Equal(t, time.Date(2026, 8, 3, 10, 0, 0, 0, time.UTC), result.OldestAvailable.UTC())
 	})
 
+	// An update keeps the log file, so the entries of an agent that wrote "time"
+	// as a Unix number can sit in front of the current agent's own.
+	t.Run("leaves out the entries of an agent with the old time format", func(t *testing.T) {
+		old := func(stamp int, message string) string {
+			return fmt.Sprintf(`{"level":"info","time":%d,"caller":"system.go:639","message":"%s"}`, stamp, message)
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "device-agent.log")
+		writeAgentLog(t, filepath.Join(dir, "device-agent-2026-07-01T00-00-00.000.log"),
+			old(1782000000, "old agent, rotated"))
+		writeAgentLog(t, path,
+			old(1783000000, "old agent, downloading"),
+			"goroutine 1 [running]: of the old agent",
+			entry("2026-08-04T09:00:00Z", "info", "current agent"),
+			"raw line of the current agent",
+		)
+
+		for name, query := range map[string]AgentLogQuery{
+			"no window": {Path: path},
+			"window":    {Path: path, Since: time.Date(2026, 8, 4, 0, 0, 0, 0, time.UTC)},
+		} {
+			result, err := QueryAgentLog(query)
+
+			require.NoError(t, err, name)
+			assert.Equal(t, []string{
+				"2026-08-04T09:00:00Z INFO current agent",
+				"raw line of the current agent",
+			}, result.Lines, name)
+			assert.Equal(t, time.Date(2026, 8, 4, 9, 0, 0, 0, time.UTC), result.OldestAvailable.UTC(), name)
+		}
+	})
+
+	t.Run("does not read a file that only shares the name's prefix", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "device-agent.log")
+		writeAgentLog(t, filepath.Join(dir, "device-agent-other.log"), "another program's log")
+		writeAgentLog(t, path, entry("2026-08-04T09:00:00Z", "info", "current agent"))
+
+		result, err := QueryAgentLog(AgentLogQuery{Path: path})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"2026-08-04T09:00:00Z INFO current agent"}, result.Lines)
+		assert.Equal(t, 1, result.FilesScanned)
+	})
+
 	// A panic stack or any raw write lands without JSON around it. Those are
 	// exactly the lines worth keeping, so they inherit the preceding entry's
 	// time and level instead of being dropped for lacking a date.
