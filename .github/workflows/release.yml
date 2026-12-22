@@ -209,7 +209,7 @@ jobs:
 
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         if: needs.verify.outputs.mode == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
@@ -242,7 +242,7 @@ jobs:
       - name: Authenticate the code signer (Cloud KMS only)
         id: codesigner
         if: needs.verify.outputs.mode == 'release'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: agent-signer@record-1283.iam.gserviceaccount.com
@@ -363,7 +363,7 @@ jobs:
       - name: Authenticate the signer (Cloud KMS only)
         id: signer
         if: steps.bridge.outputs.skip == 'false'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: agent-signer@record-1283.iam.gserviceaccount.com
@@ -375,7 +375,7 @@ jobs:
       # Publishing identity (the bucket), as in `publish`; default credentials.
       - name: Authenticate the publisher
         if: steps.bridge.outputs.skip == 'false'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
