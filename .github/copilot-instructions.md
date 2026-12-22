@@ -71,20 +71,19 @@ How to test:
   ironflock-cli; `TestBrokenUpdates` uses the `release.TestFault` builds
   `crash` and `offline`).
 
-## Prerequisites
-```bash
-# Download frpc binary (required before running)
-make download_frpc
-```
-
 ## Commands
+The task runner is `just` (`just --list` shows every recipe). Compiling needs the
+embedded frpc binary; the recipes below build it first, except `just run`.
 ```bash
-make run          # Run locally (Linux)
-make run_mac      # Run on macOS
-make test         # Unit tests (packages without frpc dependency)
-make test-all     # All tests (requires frpc binary)
-make test-coverage    # Coverage report
-make build-all-docker # Build for all target platforms
+just build-frpc       # Build frpc into src/embedded/ (needed once before `just run`)
+just run              # Run locally (Linux)
+just run_mac          # Run on macOS
+just test             # Unit tests as CI runs them (race detector, random order)
+just test-short       # Unit tests, fast, without the race detector
+just lint             # gofmt, go mod tidy, vet, build, golangci-lint for Linux and Windows
+just test-all         # Lint, unit tests, then the integration suite with coverage
+just test-coverage    # Coverage report at src/coverage.html
+just build-all-docker # Build for all target platforms
 ```
 
 ## Project Structure
@@ -93,7 +92,8 @@ src/
 ├── main.go           # Entry point
 ├── agent.go          # Core agent logic
 ├── api/              # WAMP RPC handlers
-├── apps/             # Container management (Docker)
+├── apps/             # App lifecycle: install, start, stop, update, build
+├── container/        # Docker access: engine API, compose, registry credentials
 ├── messenger/        # WAMP client abstraction
 ├── tunnel/           # frpc integration
 ├── config/           # Configuration parsing (.flock files)
@@ -108,29 +108,27 @@ Agent requires a `.flock` file with device credentials:
 ./reagent -config path/to/config.flock -prettyLogging
 ```
 
-Development uses `/opt/reagent` as agent directory with `test-config.flock`.
+Development uses `/opt/ironflock/device-agent` as agent directory (`/opt/reagent`
+if that exists) with `src/test-config.flock`.
 
 ## Build Targets
-Defined in `targets` file:
-```
-linux/amd64
-linux/arm64
-linux/arm/7
-linux/arm/6
-windows/amd64
-```
+The `targets` file lists every platform a release is built for (Linux, Windows and
+macOS). Read it there; a change must compile for all of them.
 
 ## Key Patterns
-- **WAMP Client**: Use `messenger` package for all Crossbar communication
-- **Container Ops**: Via `apps` package wrapping Docker API
+- **WAMP Client**: Use `messenger` package for all communication with the router
+- **Container Ops**: Docker calls go through the `container` package; `apps` holds
+  the app lifecycle on top of it
 - **Error Handling**: Use `errdefs` package for typed errors
-- **Concurrency**: Use `safe` package for goroutine-safe operations
+- **Concurrency**: Start goroutines with `safe.Go`, and wrap timer callbacks in
+  `safe.Run`, so that a panic is logged and does not end the agent
 
 ## Testing
 ```bash
 # Test specific packages
 cd src && go test -v reagent/messenger reagent/api
 
-# Tests requiring frpc
-make download_frpc && make test-all
+# Integration tests (skip themselves where Docker, D-Bus or frps is missing)
+just test-integration
 ```
+See `src/TESTING.md`.

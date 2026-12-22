@@ -9,9 +9,10 @@ not in a second copy of these rules.
 ## Working agreements
 
 - Check the branch and working tree before editing. On main/master, create a
-  topic branch; otherwise keep the current branch. If another session owns
-  the branch or has uncommitted edits, ask where this work belongs before editing.
-  Do not create a worktree without explicit consent.
+  topic branch, without asking if the tree is clean; otherwise keep the current
+  branch. If another session owns the branch or has uncommitted edits, ask where
+  this work belongs before editing. Do not create a worktree without explicit
+  consent.
 - Preserve other sessions' changes. Re-read a file immediately before changing
   it; do not overwrite a file that appeared after inspection.
 - Commit or push only when Marko explicitly requests it for this piece of work.
@@ -26,22 +27,27 @@ not in a second copy of these rules.
   Do not describe private signing-key whereabouts in public documentation.
 - Public repositories carry no chat transcripts, customer details, unreviewed
   security findings, private roadmap, or internal process notes.
-- For code changes, add user-visible release notes for the version that will
-  actually ship them, preserving existing entries. Documentation-only setup,
-  tests, and invisible refactoring need no invented release-note entry.
+- In a repository that keeps release notes, add an entry for each user-visible
+  code change to the version that will actually ship it, preserving existing
+  entries. In a repository that keeps none, name the user-visible change when
+  handing the work over, so that it reaches the notes of the IronFlock version.
+  Documentation, tests, and invisible refactoring need no entry.
 
 ## Shared knowledge and handoffs
 
-Store durable, verified project facts in `.ai/project.md` and open work in
-`.ai/handoff.md`; remove a handoff entry once its work is merged. Include
-evidence paths and distinguish observations from assumptions. These files are
-reviewed repository content, not a mirror of either agent's private memory or
-chat history. When a statement in a repository document is stale, correct that
-document instead of adding an overriding note elsewhere.
+Store durable, verified project facts in `.ai/project.md`. Include evidence
+paths and distinguish observations from assumptions. When a statement in a
+repository document is stale, correct that document instead of adding an
+overriding note elsewhere.
 
-One agent writes to a work package at a time. Before switching, the outgoing
-agent records progress in the handoff and stops editing; the incoming agent
-reads it and verifies it against the current branch and files.
+Write or update `.ai/handoff.md` only when Marko asks for a handoff, not as a
+routine step after a change. Remove an entry once its work is merged. Both files
+are reviewed repository content, not a mirror of either agent's private memory
+or chat history.
+
+One agent writes to a work package at a time. When Marko asks for a switch, the
+outgoing agent records progress in the handoff and stops editing; the incoming
+agent reads it and verifies it against the current branch and files.
 
 Repository skills live in `.agents/skills/`; `.claude/skills/` contains relative
 links to those same folders. Edit the canonical skill, not a duplicate. A skill
