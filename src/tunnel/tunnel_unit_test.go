@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -1130,4 +1132,32 @@ func TestReserveRemotePortPayloadAndErrors(t *testing.T) {
 	msg.CallErrors[string(topics.ExposePort)] = errors.New("Duplicate value: port already exposed")
 	_, err = frpTm.reserveRemotePort(30500, TCP, true)
 	require.Error(t, err, "backend errors must propagate, not be swallowed")
+}
+
+// The backend gets the ports as they are; the log says for which app, and how many.
+func TestSaveRemotePortsLogsNoPayload(t *testing.T) {
+	prevLogger, prevLevel := log.Logger, zerolog.GlobalLevel()
+	t.Cleanup(func() {
+		log.Logger = prevLogger
+		zerolog.SetGlobalLevel(prevLevel)
+	})
+	var out strings.Builder
+	log.Logger = zerolog.New(&out)
+	zerolog.SetGlobalLevel(zerolog.DebugLevel)
+
+	msg := fakes.NewMessenger()
+	msg.SetCallResponse(string(topics.SetActualAppOnDeviceState), messenger.Result{}, nil)
+	frpTm := &FrpTunnelManager{messenger: msg, config: builderConfig(t, &config.ReswarmConfig{DeviceKey: 77, SwarmKey: 5})}
+
+	ports := []any{map[string]any{"port": 8080, "comment": "made-up-text"}}
+	require.NoError(t, frpTm.SaveRemotePorts(common.TransitionPayload{
+		AppKey: 7, AppName: "historian", Stage: common.PROD, Ports: ports,
+		EnvironmentVariables: map[string]any{"MQTT_PASSWORD": "made-up-in-env"},
+	}))
+
+	require.Len(t, msg.CallCalls, 1)
+	assert.Equal(t, []any{common.Dict{"app_key": uint64(7), "device_key": 77, "swarm_key": 5, "stage": common.PROD, "ports": ports}}, msg.CallCalls[0].Args)
+	assert.Contains(t, out.String(), `"app":"historian"`)
+	assert.Contains(t, out.String(), `"ports":1`)
+	assert.NotContains(t, out.String(), "made-up")
 }

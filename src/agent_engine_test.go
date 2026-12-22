@@ -19,15 +19,21 @@ import (
 // The connect's report goes out at once while the Docker daemon hangs, without
 // the engine's keys.
 func TestConnectReportDoesNotWaitForDocker(t *testing.T) {
-	hung := make(chan struct{})
-	t.Cleanup(func() { close(hung) })
+	hung, ended := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(hung)
+		<-ended // it logs its failure, and later tests replace the logger
+	})
 	reading := make(chan struct{}, 1)
 	engine := api.NewEngineReport(func(ctx context.Context) (container.EngineInfo, error) {
 		reading <- struct{}{}
 		<-hung // longer than any timeout
 		return container.EngineInfo{}, context.DeadlineExceeded
 	})
-	safe.Go(engine.Refresh)
+	safe.Go(func() {
+		defer close(ended)
+		engine.Refresh()
+	})
 	<-reading
 
 	m := fakes.NewMessenger()

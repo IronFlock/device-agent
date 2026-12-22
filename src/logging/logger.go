@@ -6,6 +6,7 @@ import (
 	"os"
 	"reagent/common"
 	"reagent/config"
+	"reagent/redact"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -32,7 +33,8 @@ func SetupLogger(cliArgs *config.CommandLineArguments) {
 		writer = rollingLogFile
 	}
 
-	logger := zerolog.New(writer).With().CallerWithSkipFrameCount(2).Timestamp().Logger()
+	// What fails here often quotes others: an address, the output of a command.
+	logger := zerolog.New(redact.Writer(writer)).With().CallerWithSkipFrameCount(2).Timestamp().Logger()
 	log.Logger = logger
 
 	if cliArgs.Debug {

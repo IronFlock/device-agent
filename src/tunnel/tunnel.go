@@ -1860,8 +1860,6 @@ func (frpTm *FrpTunnelManager) RemoveTunnel(conf TunnelConfig) error {
 }
 
 func (frpTm *FrpTunnelManager) SaveRemotePorts(payload common.TransitionPayload) error {
-	// log.Debug().Str("app_key", fmt.Sprintf("%v", payload.AppKey)).Interface("payload", payload).Msg("SaveRemotePort called")
-
 	update := []interface{}{common.Dict{
 		"app_key":    payload.AppKey,
 		"device_key": frpTm.config.ReswarmConfig.DeviceKey,
@@ -1869,7 +1867,7 @@ func (frpTm *FrpTunnelManager) SaveRemotePorts(payload common.TransitionPayload)
 		"stage":      payload.Stage,
 		"ports":      payload.Ports,
 	}}
-	log.Debug().Interface("update", update).Msg("Saving remote port with update payload")
+	log.Debug().Object("app", payload).Int("ports", len(payload.Ports)).Msg("Saving remote ports")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancel()
 

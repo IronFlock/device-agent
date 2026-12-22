@@ -23,6 +23,7 @@ import (
 	"reagent/errdefs"
 	"reagent/messenger/topics"
 	"reagent/migratestate"
+	"reagent/redact"
 
 	"github.com/ironflock/nexus/v3/client"
 	"github.com/ironflock/nexus/v3/transport"
@@ -936,7 +937,7 @@ func (s *WampSession) Register(topic topics.Topic, cb func(ctx context.Context, 
 			return client.InvokeResult{
 				Err: wamp.URI("wamp.error.canceled"),
 				Args: wamp.List{
-					wamp.Dict{"error": invokeErr.Error()},
+					wamp.Dict{"error": redact.String(invokeErr.Error())},
 				},
 			}
 		}

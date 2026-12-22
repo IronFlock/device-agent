@@ -13,6 +13,7 @@ import (
 	"reagent/messenger"
 	"reagent/messenger/topics"
 	"reagent/persistence"
+	"reagent/redact"
 	"reagent/safe"
 	"reagent/store"
 	"strings"
@@ -366,7 +367,9 @@ func (lm *LogManager) emitChannelStream(logEntry *LogProccess) error {
 
 	// var lastChunk string
 	// if theres an error it will always be the last chunk of the stream
-	for chunk := range logEntry.ChannelStream {
+	for line := range logEntry.ChannelStream {
+		chunk := redact.String(line)
+
 		logEntry.subscriptionStateMutex.Lock()
 		if len(logEntry.logHistory) == historyStorageLimit {
 			logEntry.logHistory = logEntry.logHistory[1:]
@@ -482,7 +485,7 @@ func (lm *LogManager) emitStream(logEntry *LogProccess) error {
 
 	var lastChunk string // if theres an error it will always be the last chunk of the stream
 	for scanner.Scan() {
-		chunk := scanner.Text()
+		chunk := redact.String(scanner.Text())
 
 		logEntry.subscriptionStateMutex.Lock()
 		if len(logEntry.logHistory) == historyStorageLimit {
@@ -672,7 +675,8 @@ func (lm *LogManager) getPersistedLogHistory(containerName string) ([]*LogEntry,
 
 	var logEntries []*LogEntry
 	for _, log := range logs {
-		logEntries = append(logEntries, &LogEntry{entry: log, logType: CONTAINER})
+		// Stored lines pass through here as well.
+		logEntries = append(logEntries, &LogEntry{entry: redact.String(log), logType: CONTAINER})
 	}
 
 	return logEntries, nil
@@ -704,7 +708,7 @@ func (lm *LogManager) getNonAgentLogs(containerName string) ([]string, error) {
 		var containerHistory []string
 		scanner := bufio.NewScanner(reader)
 		for scanner.Scan() {
-			containerHistory = append(containerHistory, scanner.Text())
+			containerHistory = append(containerHistory, redact.String(scanner.Text()))
 		}
 
 		err = reader.Close()
@@ -780,7 +784,7 @@ func (lm *LogManager) GetLogHistory(containerName string) ([]string, error) {
 		var containerHistory []string
 		scanner := bufio.NewScanner(reader)
 		for scanner.Scan() {
-			containerHistory = append(containerHistory, scanner.Text())
+			containerHistory = append(containerHistory, redact.String(scanner.Text()))
 		}
 
 		err = reader.Close()
@@ -1204,9 +1208,7 @@ func (lm *LogManager) StreamBlocking(containerName string, logType common.LogTyp
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLogLineBytes)
 
 	var lastChunk string
-	for scanner.Scan() {
-		chunk := scanner.Text()
-
+	record := func(chunk string) {
 		entry.subscriptionStateMutex.Lock()
 		if len(entry.logHistory) == historyStorageLimit {
 			entry.logHistory = entry.logHistory[1:]
@@ -1220,6 +1222,21 @@ func (lm *LogManager) StreamBlocking(containerName string, logType common.LogTyp
 			batcher.add(chunk)
 		}
 		lastChunk = chunk
+	}
+
+	// Only a build's messages can break off within a line.
+	var output redact.Output
+	for scanner.Scan() {
+		if logType != common.BUILD {
+			record(redact.String(scanner.Text()))
+			continue
+		}
+		for _, chunk := range output.Next(scanner.Text()) {
+			record(chunk)
+		}
+	}
+	for _, chunk := range output.Rest() {
+		record(chunk)
 	}
 
 	// Persist what we streamed, mirroring the follow-path's cleanup.
@@ -1287,6 +1304,7 @@ func (lm *LogManager) PublishProgress(containerName string, id string, status st
 
 // Publish publishes a message to a specific subscribable container.
 func (lm *LogManager) Publish(containerName string, text string) error {
+	text = redact.String(text)
 	topic := fmt.Sprintf("reswarm.logs.%s.%s", lm.Messenger.GetConfig().ReswarmConfig.SerialNumber, containerName)
 	entry := common.Dict{"type": "build", "chunk": text}
 	err := lm.Messenger.Publish(topics.Topic(topic), []interface{}{entry}, nil, nil)
@@ -1298,6 +1316,7 @@ func (lm *LogManager) Publish(containerName string, text string) error {
 
 // Write adds an entry to the log history and publishes a message to a specific subscribable container.
 func (lm *LogManager) Write(containerName string, text string) error {
+	text = redact.String(text)
 	topic := fmt.Sprintf("reswarm.logs.%s.%s", lm.Messenger.GetConfig().ReswarmConfig.SerialNumber, containerName)
 	logPayload := common.Dict{"type": "build", "chunk": text}
 

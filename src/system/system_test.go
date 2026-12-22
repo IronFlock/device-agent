@@ -2,6 +2,7 @@ package system
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"reagent/common"
@@ -10,6 +11,8 @@ import (
 	"reagent/testutil/builders"
 	"reagent/testutil/fakes"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -177,6 +180,24 @@ func TestUpdateDeviceConfig(t *testing.T) {
 			NetworkInterfaces: "net",
 		}
 	}
+
+	t.Run("the log says which files differ, not what is in them", func(t *testing.T) {
+		prevLogger, prevLevel := log.Logger, zerolog.GlobalLevel()
+		t.Cleanup(func() {
+			log.Logger = prevLogger
+			zerolog.SetGlobalLevel(prevLevel)
+		})
+		var out strings.Builder
+		log.Logger = zerolog.New(&out)
+		zerolog.SetGlobalLevel(zerolog.DebugLevel)
+
+		newConf := base()
+		newConf.NetworkInterfaces = "wpa-psk made-up"
+		_, err := UpdateDeviceConfig(base(), newConf)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), `"boot_config":false,"cmdline":false,"network_interfaces":true`)
+		assert.NotContains(t, out.String(), "made-up")
+	})
 
 	t.Run("identical config reports no update", func(t *testing.T) {
 		updated, err := UpdateDeviceConfig(base(), base())

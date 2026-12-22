@@ -8,6 +8,7 @@ import (
 	"io"
 	"reagent/container"
 	"reagent/errdefs"
+	"reagent/redact"
 	"sort"
 	"strings"
 	"time"
@@ -420,7 +421,7 @@ func scanLines(reader io.Reader) []string {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLogLineBytes)
 	for scanner.Scan() {
-		lines = append(lines, stripStreamHeader(scanner.Text()))
+		lines = append(lines, redact.String(stripStreamHeader(scanner.Text())))
 	}
 
 	if err := scanner.Err(); err != nil {

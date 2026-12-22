@@ -5,6 +5,7 @@ import (
 	"reagent/config"
 	"sync"
 
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/semaphore"
 )
@@ -188,6 +189,15 @@ type TransitionPayload struct {
 	RequestUpdate        bool
 	Retrying             bool
 	CancelTransition     bool
+}
+
+// MarshalZerologObject is a payload in a log: which app is asked for which
+// state. The rest is the app's own and no part of the agent's log.
+func (payload TransitionPayload) MarshalZerologObject(e *zerolog.Event) {
+	e.Str("app", payload.AppName).
+		Str("version", payload.Version).
+		Str("requested_state", string(payload.RequestedState)).
+		Str("stage", string(payload.Stage))
 }
 
 func BuildTransitionPayload(appKey uint64, appName string, requestorAccountKey uint64,
