@@ -21,6 +21,7 @@ import (
 	"reagent/common"
 	"reagent/config"
 	"reagent/errdefs"
+	"reagent/redact"
 	"reagent/safe"
 	"runtime"
 	"strconv"
@@ -573,6 +574,8 @@ func (docker *Docker) ListImages(ctx context.Context, options map[string]interfa
 // it would be readable by every local user (ps, /proc/<pid>/cmdline) while
 // the command runs.
 func (c *Docker) Login(ctx context.Context, dockerRegistryURL string, username string, password string) (string, error) {
+	redact.Remember(username, password)
+
 	cmd := exec.CommandContext(ctx, "docker", "login", dockerRegistryURL, "-u", username, "--password-stdin") //nolint:gosec // G204: fixed docker CLI, registry and user from the platform's credentials
 	cmd.Stdin = strings.NewReader(password)
 	output, err := cmd.CombinedOutput()
@@ -676,6 +679,8 @@ type PushOptions struct {
 
 // Pull pulls a container image from a registry
 func (docker *Docker) Pull(ctx context.Context, imageName string, options PullOptions) (io.ReadCloser, error) {
+	redact.Remember(options.AuthConfig.Username, options.AuthConfig.Password)
+
 	dockerAuthConfig := AuthConfig{
 		Username: options.AuthConfig.Username,
 		Password: options.AuthConfig.Password,
@@ -713,6 +718,8 @@ func (docker *Docker) Pull(ctx context.Context, imageName string, options PullOp
 
 // Push pushes a container image to a registry
 func (docker *Docker) Push(ctx context.Context, imageName string, options PushOptions) (io.ReadCloser, error) {
+	redact.Remember(options.AuthConfig.Username, options.AuthConfig.Password)
+
 	dockerAuthConfig := AuthConfig{
 		Username: options.AuthConfig.Username,
 		Password: options.AuthConfig.Password,

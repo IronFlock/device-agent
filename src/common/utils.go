@@ -443,15 +443,6 @@ func (tp *TransitionPayload) initContainerData(appKey uint64, appName string, co
 	}
 }
 
-func PrettyPrintDebug(data interface{}) {
-	pretty, err := PrettyFormat(data)
-	if err != nil {
-		pretty = fmt.Sprintf("%+v", pretty)
-	}
-
-	log.Debug().Msg(pretty)
-}
-
 func Min(a int64, b int64) int64 {
 	if a < b {
 		return a

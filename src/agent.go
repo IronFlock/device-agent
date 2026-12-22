@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
@@ -223,7 +224,7 @@ func (agent *Agent) OnConnect(reconnect bool) error {
 	if err != nil {
 		log.Error().Stack().Err(err).Msg("failed to fetch requested app states from backend")
 	} else {
-		log.Info().Interface("remotePayloads", remotePayloads).Msg("Backend returned requested app states")
+		logRequestedAppStates(remotePayloads)
 
 		// Step 2: Clean up orphaned apps from database using fetched payloads
 		log.Info().Msg("Cleaning up orphaned apps from database...")
@@ -279,6 +280,15 @@ func (agent *Agent) OnConnect(reconnect bool) error {
 	benchmark.TimeTillGreen = time.Since(benchmark.GreenInit)
 
 	return err
+}
+
+// logRequestedAppStates logs which state the platform asks each app for.
+func logRequestedAppStates(payloads []common.TransitionPayload) {
+	apps := zerolog.Arr()
+	for _, payload := range payloads {
+		apps.Object(payload)
+	}
+	log.Info().Int("count", len(payloads)).Array("apps", apps).Msg("Backend returned requested app states")
 }
 
 // updateRemoteDevice sends the connect's device report. It waits for nothing

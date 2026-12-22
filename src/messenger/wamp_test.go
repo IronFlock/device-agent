@@ -1030,6 +1030,21 @@ func TestRegisterAnswersAPanickingHandlerWithAnError(t *testing.T) {
 	assert.Equal(t, 2, handled)
 }
 
+// The error of a failed call can quote an address the call used, and with it a
+// credential.
+func TestRegisterAnswersAnErrorWithoutCredentials(t *testing.T) {
+	nc := newEventClient()
+	session := &WampSession{client: nc}
+
+	fail := func(ctx context.Context, call Result) (*InvokeResult, error) {
+		return nil, errors.New("Get https://someone:made-up@registry.test/v2/: EOF")
+	}
+	require.NoError(t, session.Register("re.mgmt.SER-1.prune_images", fail, nil))
+
+	res := nc.invoke(t, "re.mgmt.SER-1.prune_images", "4242", wamp.List{})
+	assert.Equal(t, wamp.List{wamp.Dict{"error": "Get https://[redacted]@registry.test/v2/: EOF"}}, res.Args)
+}
+
 func TestSubscribeSurvivesAPanickingCallback(t *testing.T) {
 	nc := newEventClient()
 	session := &WampSession{client: nc}

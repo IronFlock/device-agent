@@ -26,8 +26,11 @@ func UpdateDeviceConfig(oldDevConf *DeviceConfig, newDevConf *DeviceConfig) (boo
 	// set to true when we have overwritten any of the device config files
 	hasUpdated := false
 
-	log.Debug().Msg(oldDevConf.BootConfig)
-	log.Debug().Msg(newDevConf.BootConfig)
+	log.Debug().
+		Bool("boot_config", oldDevConf.BootConfig != newDevConf.BootConfig).
+		Bool("cmdline", oldDevConf.Cmdline != newDevConf.Cmdline).
+		Bool("network_interfaces", oldDevConf.NetworkInterfaces != newDevConf.NetworkInterfaces).
+		Msg("Device config files that differ")
 	if oldDevConf.BootConfig != newDevConf.BootConfig {
 		// err := filesystem.OverwriteFile(bootConfigPath, newDevConf.BootConfig)
 		// if err != nil {
@@ -37,8 +40,6 @@ func UpdateDeviceConfig(oldDevConf *DeviceConfig, newDevConf *DeviceConfig) (boo
 		hasUpdated = true
 	}
 
-	log.Debug().Msg(oldDevConf.Cmdline)
-	log.Debug().Msg(newDevConf.Cmdline)
 	if oldDevConf.Cmdline != newDevConf.Cmdline {
 		// err := filesystem.OverwriteFile(cmdlineConfigPath, newDevConf.Cmdline)
 		// if err != nil {
@@ -48,8 +49,6 @@ func UpdateDeviceConfig(oldDevConf *DeviceConfig, newDevConf *DeviceConfig) (boo
 		hasUpdated = true
 	}
 
-	log.Debug().Msg(oldDevConf.NetworkInterfaces)
-	log.Debug().Msg(newDevConf.NetworkInterfaces)
 	if oldDevConf.NetworkInterfaces != newDevConf.NetworkInterfaces {
 		// err := filesystem.OverwriteFile(networkInterfacesPath, newDevConf.NetworkInterfaces)
 		// if err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reagent/redact"
 	"sort"
 	"strings"
 	"time"
@@ -169,6 +170,12 @@ func QueryAgentLog(query AgentLogQuery) (AgentLogResult, error) {
 		}
 
 		_ = file.Close()
+	}
+
+	// Only what is answered: a full read passes far more lines than it keeps.
+	// Which lines those are, the level and the time decide, not their text.
+	for i, line := range kept {
+		kept[i] = redact.String(line)
 	}
 
 	lines, trimmed := trimToBytes(kept, MaxQueryBytes)

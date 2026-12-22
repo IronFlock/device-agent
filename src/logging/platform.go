@@ -9,6 +9,7 @@ import (
 	"reagent/common"
 	"reagent/container"
 	"reagent/errdefs"
+	"reagent/redact"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,7 +242,12 @@ func readJournal(ctx context.Context, request PlatformLogRequest, fetch uint64) 
 		return nil, err
 	}
 
-	return splitLines(output), nil
+	lines := splitLines(output)
+	for i, line := range lines {
+		lines[i] = redact.String(line)
+	}
+
+	return lines, nil
 }
 
 // journalTime renders a bound in the one form every journalctl version parses,

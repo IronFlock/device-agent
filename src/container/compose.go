@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reagent/common"
 	"reagent/config"
+	"reagent/redact"
 	"reagent/safe"
 	"strconv"
 	"strings"
@@ -417,7 +418,9 @@ func (c *Compose) startComposeCommand(ctx context.Context, dockerComposePath str
 		scanner.Buffer(make([]byte, 0, 64*1024), maxComposeLineBytes)
 
 		for scanner.Scan() {
-			text := scanner.Text()
+			// Before the tail shortens a line: half a credential is not
+			// recognized any more, and the tail ends up in an error.
+			text := redact.String(scanner.Text())
 			composeCmd.tail.add(text)
 
 			if !streamed {
