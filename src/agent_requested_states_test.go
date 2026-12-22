@@ -1,12 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reagent/common"
-	"reagent/config"
-	"reagent/logging"
 	"strings"
 	"testing"
 
@@ -25,8 +22,10 @@ func TestRequestedAppStatesAreLoggedWithoutTheAppsContent(t *testing.T) {
 		log.Logger = prevLogger
 		zerolog.SetGlobalLevel(prevLevel)
 	})
-	path := filepath.Join(t.TempDir(), "device-agent.log")
-	logging.SetupLogger(&config.CommandLineArguments{LogFileLocation: path, Debug: true})
+	// Not through SetupLogger: its file stays open, and Windows does not delete an open file.
+	var logged bytes.Buffer
+	log.Logger = zerolog.New(&logged)
+	zerolog.SetGlobalLevel(zerolog.DebugLevel)
 
 	compose := map[string]any{"services": map[string]any{"db": map[string]any{
 		"image":       "postgres:17",
@@ -47,13 +46,10 @@ func TestRequestedAppStatesAreLoggedWithoutTheAppsContent(t *testing.T) {
 		{AppKey: 8, AppName: "gateway", Stage: common.DEV, RequestedState: common.PRESENT},
 	})
 
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.NotContains(t, string(data), "made-up")
+	assert.NotContains(t, logged.String(), "made-up")
 
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	var line map[string]any
-	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &line))
+	require.NoError(t, json.Unmarshal(logged.Bytes(), &line))
 	assert.Equal(t, "Backend returned requested app states", line["message"])
 	assert.EqualValues(t, 2, line["count"])
 	assert.Equal(t, []any{
