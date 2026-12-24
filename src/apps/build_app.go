@@ -76,22 +76,7 @@ func (sm *StateMachine) generateDotEnvContents(config *config.Config, payload co
 	if payload.Stage == common.DEV {
 		envLines = append(systemDefaultVariables, environmentTemplateDefaults...)
 	} else {
-		var missingDefaultEnvs []string
-		for _, templateEnvString := range environmentTemplateDefaults {
-			envStringSplit := strings.Split(templateEnvString, "=")
-			environmentName := envStringSplit[0]
-
-			found := false
-			for _, envVariableString := range environmentVariables {
-				if strings.Contains(envVariableString, environmentName) {
-					found = true
-				}
-			}
-
-			if !found {
-				missingDefaultEnvs = append(missingDefaultEnvs, templateEnvString)
-			}
-		}
+		missingDefaultEnvs := missingTemplateDefaults(environmentVariables, environmentTemplateDefaults)
 
 		portRules, err := tunnel.InterfaceToPortForwardRule(payload.Ports)
 		if err != nil {

@@ -772,6 +772,25 @@ On Windows and macOS the guard only reports: `filesystems` and `disk_level`
 show the system drive (macOS: the data volume) and the agent's folder. There is
 no cleanup and no disk emergency there.
 
+### The device's time zone in apps
+
+Every app gets `DEVICE_TIME_ZONE` next to `DEVICE_NAME`: the IANA name of the
+device's time zone, such as `Europe/Berlin` (`src/system/timezone.go`). The agent
+reads it at every start of an app from the link `/etc/localtime`, else from
+`/etc/timezone`.
+
+- A device nobody set up usually says `Etc/UTC`. That is the setting of the
+  device, not a statement about where it stands.
+- The variable is not there when the device does not tell its zone: on Windows,
+  on a device without `/etc/timezone` whose `/etc/localtime` is missing or a copied
+  zone file, and with the agent's container image, which has no zone files.
+- A changed zone restarts no app and recreates no container. An app gets the new
+  one when it is stopped and started again.
+- A Compose app gets the new zone at every start by the agent, after a reboot too:
+  its containers are created anew each time. The container of an app without
+  Compose is used again after a reboot and keeps the environment it was created
+  with; the file `/data/env/DEVICE_TIME_ZONE.txt` has the new zone then.
+
 ### WAMP
 
 #### References
