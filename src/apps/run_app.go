@@ -683,6 +683,25 @@ func buildProdEnvironmentVariables(defaultEnvironmentVariables []string, payload
 	return append(defaultEnvironmentVariables, filtered...)
 }
 
+// missingTemplateDefaults returns the defaults of the app's environment
+// template whose variable is not set yet. Whole names are compared: an app's
+// own TIME_ZONE is not set because there is a DEVICE_TIME_ZONE.
+func missingTemplateDefaults(envVars []string, templateDefaults []string) []string {
+	set := make(map[string]bool, len(envVars))
+	for _, envVar := range envVars {
+		name, _, _ := strings.Cut(envVar, "=")
+		set[name] = true
+	}
+
+	var missing []string
+	for _, templateDefault := range templateDefaults {
+		if name, _, _ := strings.Cut(templateDefault, "="); !set[name] {
+			missing = append(missing, templateDefault)
+		}
+	}
+	return missing
+}
+
 const maxEnvVarSize = 20 * 1024 // 20KB - reasonable maximum for environment variables
 
 func writeEnvironmentVariablesToFiles(appSpecificDirectory string, envVars []string) error {
@@ -692,6 +711,7 @@ func writeEnvironmentVariablesToFiles(appSpecificDirectory string, envVars []str
 		return err
 	}
 
+	hasTimeZone := false
 	for _, envVar := range envVars {
 		parts := strings.SplitN(envVar, "=", 2)
 		if len(parts) != 2 {
@@ -699,11 +719,18 @@ func writeEnvironmentVariablesToFiles(appSpecificDirectory string, envVars []str
 		}
 		varName := parts[0]
 		varValue := parts[1]
+		hasTimeZone = hasTimeZone || varName == deviceTimeZoneEnv
 
 		err := writeEnvValue(envDir, varName, varValue)
 		if err != nil {
 			return fmt.Errorf("failed to write env var %s to file: %w", varName, err)
 		}
+	}
+
+	// A device that no longer knows its zone must not leave the app the one of
+	// an earlier start.
+	if !hasTimeZone {
+		removeEnvFile(envDir, deviceTimeZoneEnv)
 	}
 
 	return nil
@@ -817,6 +844,12 @@ func computeMounts(stage common.Stage, appName string, config *config.Config, pr
 	return mounts, nil
 }
 
+// deviceTimeZoneEnv is the variable with the IANA name of the device's zone.
+const deviceTimeZoneEnv = "DEVICE_TIME_ZONE"
+
+// deviceTimeZone names the device's zone; a variable so tests can set one.
+var deviceTimeZone = system.TimeZone
+
 // appCredKey is the per-device HMAC key from which this app's per-app WAMP
 // credential is derived; "" (not fetched yet) simply omits APP_AUTH_* and the
 // SDK falls back to the legacy device-wide credential.
@@ -850,6 +883,12 @@ func buildDefaultEnvironmentVariables(config *config.Config, payload common.Tran
 	lanIP := reagentnetwork.GetPrimaryLANIP()
 	if lanIP != "" {
 		environmentVariables = append(environmentVariables, fmt.Sprintf("DEVICE_LAN_IP=%s", lanIP))
+	}
+
+	// Computed at container start too. Left out when the device does not know
+	// its zone: an app must not take a missing name for UTC.
+	if timeZone := deviceTimeZone(); timeZone != "" {
+		environmentVariables = append(environmentVariables, fmt.Sprintf("%s=%s", deviceTimeZoneEnv, timeZone))
 	}
 
 	// Point the common runtimes at the CA bundle mounted above. Without it an
@@ -1029,22 +1068,7 @@ func (sm *StateMachine) computeContainerConfigs(payload common.TransitionPayload
 			}
 		}
 
-		var missingDefaultEnvs []string
-		for _, templateEnvString := range environmentTemplateDefaults {
-			envStringSplit := strings.Split(templateEnvString, "=")
-			environmentName := envStringSplit[0]
-
-			found := false
-			for _, envVariableString := range environmentVariables {
-				if strings.Contains(envVariableString, environmentName) {
-					found = true
-				}
-			}
-
-			if !found {
-				missingDefaultEnvs = append(missingDefaultEnvs, templateEnvString)
-			}
-		}
+		missingDefaultEnvs := missingTemplateDefaults(environmentVariables, environmentTemplateDefaults)
 
 		remotePortEnvs := sm.remotePortEnvVars(config, app.AppName, app.Stage, portRules)
 
