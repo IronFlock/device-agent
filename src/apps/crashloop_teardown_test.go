@@ -105,6 +105,7 @@ func TestCrashLoopWakeDropsStaleRetryAndRunsTheNewTeardown(t *testing.T) {
 	// Only teardown work may happen. A re-driven RUNNING retry would hit
 	// registry logins / pulls, which the strict mock would reject.
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 	mc.EXPECT().
 		GetContainer(mock.Anything, captured.ContainerName.Prod).
@@ -139,6 +140,7 @@ func TestCrashLoopWakeClearsTheLoopOnceTheTargetIsReached(t *testing.T) {
 	am, _, _, st, _, _ := amHarness(t)
 
 	app := amSeed(t, st, 73, "settled", common.RUNNING, common.PROD)
+	require.NoError(t, st.DeleteRequestedState(73, common.PROD))
 	app.StateLock.Lock()
 	app.RequestedState = common.RUNNING
 	app.StateLock.Unlock()
@@ -179,6 +181,7 @@ func TestTeardownRequestWaitsForTheInFlightTransition(t *testing.T) {
 	mc.EXPECT().CancelStream(mock.Anything).Return(nil).Once()
 	// ...then waits for the lock and runs the full non-compose PROD teardown.
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 	mc.EXPECT().
 		GetContainer(mock.Anything, uninstall.ContainerName.Prod).
@@ -226,6 +229,7 @@ func TestTeardownRequestGivesUpWhenTheTransitionNeverUnwinds(t *testing.T) {
 	// The lock is deliberately never released.
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mc.EXPECT().CancelStream(mock.Anything).Return(nil).Once()
 
 	err := am.RequestAppState(uninstall)
@@ -251,6 +255,7 @@ func TestUninstallDuringDownloadRunsFullTeardown(t *testing.T) {
 	crashSeedTeardownRow(t, am, app, uninstall)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 	// cancelPull cancels the in-flight docker pull stream...
 	mc.EXPECT().CancelStream(mock.Anything).Return(nil).Once()
@@ -285,6 +290,7 @@ func TestUninstallDuringBuildRunsFullTeardown(t *testing.T) {
 	crashSeedTeardownRow(t, am, app, uninstall)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 	// cancelBuild cancels the build stream, then the full DEV uninstall runs.
 	mc.EXPECT().CancelStream(mock.Anything).Return(nil).Once()
@@ -337,6 +343,7 @@ func TestCrashLoopWakeKeepsBackoffWhenMemoryDivergesFromRow(t *testing.T) {
 	// The same-target retry resolves to the no-action PRESENT transition; no
 	// container work happens (strict mock), and crucially the loop survives.
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 
 	am.crashLoopWake(task)
@@ -380,6 +387,7 @@ func TestNonTeardownRequestIsStillDroppedWhileTransitioning(t *testing.T) {
 	app := amSeed(t, st, 76, "busykeep", common.PRESENT, common.PROD)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	require.False(t, app.SecureTransition(), "precondition: the transition lock must start free")
 

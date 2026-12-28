@@ -90,6 +90,27 @@ func TestRefreshRemotePortEnvFilesDevRemovesGonePort(t *testing.T) {
 	assert.True(t, read(common.PROD, "MEDIA_PORT"))
 }
 
+// The file of a port that is http(s) now is left over from its tcp/udp time. The
+// pass that closed the tunnel may have run in an earlier agent, so the file goes
+// by the rule alone, unless a tcp/udp rule goes by the same name.
+func TestRefreshRemotePortEnvFilesPortIsWebNow(t *testing.T) {
+	for _, stage := range []common.Stage{common.DEV, common.PROD} {
+		cfg := envFilesTestConfig(t)
+		read := func(name string) bool { return portFileExists(cfg, stage, "MyApp", name) }
+		writePortFiles(t, cfg, stage, "MyApp", "REMOTE_PORT_FOR_8080", "WEB_PORT", "REMOTE_PORT_FOR_9000", "REMOTE_PORT_FOR_7000")
+
+		refreshRemotePortEnvFiles(cfg, stage, "MyApp", []common.PortForwardRule{
+			{RuleName: "media", Port: 9000, Protocol: "udp", RemotePort: 30400},
+			{RuleName: "web", Port: 8080, Protocol: "http", RemotePort: 30009, RemotePortEnvironment: "WEB_PORT"},
+			{RuleName: "page", Port: 9000, Protocol: "https"},
+		})
+		assert.False(t, read("REMOTE_PORT_FOR_8080"), stage)
+		assert.False(t, read("WEB_PORT"), stage)
+		assert.True(t, read("REMOTE_PORT_FOR_9000"), stage)
+		assert.True(t, read("REMOTE_PORT_FOR_7000"), "no rule speaks of it")
+	}
+}
+
 // Apps without remote-port env rules must not even get an env dir created.
 func TestRefreshRemotePortEnvFilesNoRelevantRules(t *testing.T) {
 	cfg := envFilesTestConfig(t)

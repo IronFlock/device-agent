@@ -55,6 +55,7 @@ func devEnvFile(t *testing.T, cfg *config.Config, app, name string) (string, boo
 func TestSyncPortStateDevTunnelsAllPorts(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 60, "devweb", common.RUNNING, common.DEV)
 	app.RequestedState = common.RUNNING
@@ -135,6 +136,7 @@ func TestSyncPortStateDevTunnelsAllPorts(t *testing.T) {
 func TestSyncPortStateDevTcpTunnelFollowsRun(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 65, "devmedia", common.PRESENT, common.DEV)
 	app.RequestedState = common.PRESENT
@@ -195,6 +197,7 @@ func TestSyncPortStateDevTcpTunnelFollowsRun(t *testing.T) {
 func TestSyncPortStateDevLongNameTcpTunnel(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	name := strings.Repeat("b", 53)
 	app := amSeed(t, appStore, 66, name, common.RUNNING, common.DEV)
@@ -225,6 +228,7 @@ func TestSyncPortStateDevNotRunningRemovesTunnel(t *testing.T) {
 		t.Run(string(current), func(t *testing.T) {
 			am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 			mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+			mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 			app := amSeed(t, appStore, 61, "devcrash", current, common.DEV)
 			app.RequestedState = common.RUNNING
@@ -260,7 +264,6 @@ func TestRemoveAppTunnelsIsPerStage(t *testing.T) {
 	otherDev := readBackConfig(t, dk, "other", 8080, "http", common.DEV)
 	all := []tunnel.TunnelConfig{prod, dev, devSecure, otherDev}
 
-	mockTunnel.EXPECT().TunnelCapable().Return(true).Times(3)
 	mockTunnel.EXPECT().GetTunnelConfig().Return(all, nil).Times(3)
 
 	// A DEV stop (the StateMachine hook every DEV stop and removal runs).
@@ -286,6 +289,7 @@ func TestRemoveAppTunnelsIsPerStage(t *testing.T) {
 func TestSyncPortStateDevLabelTooLong(t *testing.T) {
 	am, _, mockTunnel, appStore, msg, cfg := amHarness(t)
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	name := strings.Repeat("a", 53)
 	app := amSeed(t, appStore, 62, name, common.RUNNING, common.DEV)
@@ -340,6 +344,7 @@ func TestSyncPortStateDevLabelTooLong(t *testing.T) {
 func TestReconnectAdoptsDevPortRules(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	amSeed(t, appStore, 63, "devoff", common.RUNNING, common.DEV)
 	_, err := am.hostPorts.RecoverOrReserve(hostPortKey{Stage: common.DEV, AppKey: 63, Protocol: "tcp", Port: 8080}, 41830)
@@ -378,6 +383,7 @@ func TestReconnectAdoptsDevPortRules(t *testing.T) {
 func TestSyncAllPortStatesRebuildsRunningDevTunnel(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	amSeed(t, appStore, 64, "devboot", common.RUNNING, common.DEV)
 	_, err := am.hostPorts.RecoverOrReserve(hostPortKey{Stage: common.DEV, AppKey: 64, Protocol: "tcp", Port: 8080}, 41840)

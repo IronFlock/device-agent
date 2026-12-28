@@ -152,7 +152,8 @@ func (r *amPortSyncRetries) all() []amPortSyncRetry {
 	return append([]amPortSyncRetry(nil), r.scheduled...)
 }
 
-// amSeed inserts an app row (non-compose) and returns the live pointer.
+// amSeed inserts an app row (non-compose) and a requested state without ports,
+// and returns the live pointer.
 func amSeed(t *testing.T, st *store.AppStore, key uint64, name string, state common.AppState, stage common.Stage) *common.App {
 	t.Helper()
 
@@ -164,6 +165,10 @@ func amSeed(t *testing.T, st *store.AppStore, key uint64, name string, state com
 	app, err := st.AddApp(payload)
 	require.NoError(t, err)
 	require.NotNil(t, app)
+	// The stored requested state of an app that is there; without a list of
+	// ports, which says nothing about them.
+	payload.Ports = nil
+	require.NoError(t, st.UpdateLocalRequestedState(payload))
 	return app
 }
 
@@ -413,7 +418,8 @@ func TestCleanupOrphanedAppsFromDatabase(t *testing.T) {
 	})
 
 	t.Run("removes a prod app missing from the backend sync (no container)", func(t *testing.T) {
-		am, mc, _, st, _, _ := amHarness(t)
+		am, mc, mt, st, _, _ := amHarness(t)
+		mt.EXPECT().GetTunnelConfig().Return(nil, nil).Once()
 
 		amSeed(t, st, 5, "stale-prod", common.PRESENT, common.PROD)
 
@@ -443,7 +449,8 @@ func TestCleanupOrphanedAppsFromDatabase(t *testing.T) {
 	})
 
 	t.Run("removes a stale dev app with a live container and its image", func(t *testing.T) {
-		am, mc, _, st, _, cfg := amHarness(t)
+		am, mc, mt, st, _, cfg := amHarness(t)
+		mt.EXPECT().GetTunnelConfig().Return(nil, nil).Once()
 		cfg.ReswarmConfig.DockerRegistryURL = "registry.test/"
 		cfg.ReswarmConfig.DockerMainRepository = "apps/"
 
@@ -494,7 +501,8 @@ func amDevImage(key uint64, name string) string {
 // of its containers left.
 func amOrphanedDevApp(t *testing.T) (*AppManager, *mocks.Container, *store.AppStore) {
 	t.Helper()
-	am, mc, _, st, _, cfg := amHarness(t)
+	am, mc, mt, st, _, cfg := amHarness(t)
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Once()
 	cfg.ReswarmConfig.DockerRegistryURL = "registry.test/"
 	cfg.ReswarmConfig.DockerMainRepository = "apps/"
 	amSeed(t, st, 8, "stale-dev", common.PRESENT, common.DEV)

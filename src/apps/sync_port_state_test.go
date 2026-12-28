@@ -38,6 +38,7 @@ func TestSyncPortStateUsesManagedHostPort(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 7, "portapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -84,6 +85,7 @@ func TestSyncPortStateDefersFreshApp(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, _, _ := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 8, "freshapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -108,6 +110,7 @@ func TestSyncPortStateLegacyHostNetworking(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, _, _ := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 9, "legacyapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -141,6 +144,7 @@ func TestSyncPortStateReplacesStaleTunnel(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 10, "staleapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -175,6 +179,7 @@ func TestSyncPortStateKeepsReservedRemotePort(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 12, "mqttapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -255,6 +260,7 @@ func TestSyncPortStateNoRulesIsANoop(t *testing.T) {
 	am, _, mockTunnel, appStore, _, _ := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 14, "portlessapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -306,6 +312,7 @@ func TestSyncPortStateRebuildsDeadTunnel(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 21, "deadtunnel", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -343,8 +350,6 @@ func TestUninstallRemovesAppTunnels(t *testing.T) {
 	am, _, mockTunnel, _, _, cfg := amHarness(t)
 	_ = cfg
 
-	mockTunnel.EXPECT().TunnelCapable().Return(true).Once()
-
 	mine := tunnel.TunnelConfig{Subdomain: "sub-a", AppName: "victim", Protocol: tunnel.Protocol("http"), LocalPort: 41000}
 	other := tunnel.TunnelConfig{Subdomain: "sub-b", AppName: "bystander", Protocol: tunnel.Protocol("tcp"), LocalPort: 41001}
 	mockTunnel.EXPECT().GetTunnelConfig().Return([]tunnel.TunnelConfig{mine, other}, nil).Once()
@@ -365,6 +370,7 @@ func TestSyncPortStatePacesRepeatedDeadTunnelRebuilds(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 22, "flappy", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -436,6 +442,7 @@ func TestSyncPortStateReservedRemoteDrivesConfig(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 40, "reservedapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -488,6 +495,7 @@ func TestSyncPortStateMovesLiveTunnelToReservedRemote(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 41, "moveapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -534,6 +542,7 @@ func TestSyncPortStateWriteBackGuardKeepsReservedRemote(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 42, "guardapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -577,6 +586,7 @@ func TestSyncPortStateReservedAddFailureSetsReservationError(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, msg, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 43, "failapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -647,6 +657,7 @@ func TestSyncPortStateReservedNoopRoundTrip(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 44, "noopapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -681,6 +692,7 @@ func TestSyncPortStateHttpRuleIgnoresReservations(t *testing.T) {
 	am, _, mockTunnel, appStore, _, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 45, "webapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -723,6 +735,7 @@ func TestSyncPortStateReservationOnRunningAppKeepsLiveDialPort(t *testing.T) {
 	am, mockContainer, mockTunnel, appStore, msg, cfg := amHarness(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 46, "pendingapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -848,6 +861,7 @@ func TestSyncPortStateRetriesFailedAddWithoutTrigger(t *testing.T) {
 	retries := amCapturePortSyncRetries(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 50, "relayapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -924,6 +938,7 @@ func TestSyncPortStateRetriesDeferredRebuild(t *testing.T) {
 	retries := amCapturePortSyncRetries(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 51, "refusedapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -983,6 +998,7 @@ func TestSyncPortStateFirstAddSchedulesNoRetry(t *testing.T) {
 	retries := amCapturePortSyncRetries(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 52, "freshtunnel", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING
@@ -1031,6 +1047,7 @@ func TestPortSyncRetryStopsForRemovedApp(t *testing.T) {
 	// Exactly the first pass's calls: the strict mock fails the test on any
 	// tunnel call a retry makes.
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Once()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Once()
 	mockTunnel.EXPECT().Get(tunnelID).Return(nil).Once()
 	mockTunnel.EXPECT().AddTunnel(mock.Anything).Return(tunnel.TunnelConfig{}, errors.New("not authorized")).Once()
 	mockTunnel.EXPECT().GetState().Return([]tunnel.TunnelState{}, nil).Once()
@@ -1078,6 +1095,7 @@ func TestPortSyncRetryStandsDownInDiskEmergency(t *testing.T) {
 
 	// The first pass's add fails and schedules a retry.
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Once()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Once()
 	mockTunnel.EXPECT().Get(tunnelID).Return(nil).Once()
 	mockTunnel.EXPECT().AddTunnel(mock.Anything).Return(tunnel.TunnelConfig{}, errors.New("not authorized")).Once()
 	mockTunnel.EXPECT().GetState().Return([]tunnel.TunnelState{}, nil).Once()
@@ -1102,6 +1120,7 @@ func TestPortSyncRetryStandsDownInDiskEmergency(t *testing.T) {
 	// held back.
 	emergency = false
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Once()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Once()
 	mockTunnel.EXPECT().Get(tunnelID).Return(nil).Once()
 	mockTunnel.EXPECT().AddTunnel(mock.Anything).RunAndReturn(func(conf tunnel.TunnelConfig) (tunnel.TunnelConfig, error) {
 		return conf, nil
@@ -1124,6 +1143,7 @@ func TestSyncPortStateRetryLogsReservationFailureOnce(t *testing.T) {
 	retries := amCapturePortSyncRetries(t)
 
 	mockTunnel.EXPECT().TunnelCapable().Return(true).Maybe()
+	mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 	app := amSeed(t, appStore, 54, "pinnedapp", common.RUNNING, common.PROD)
 	app.RequestedState = common.RUNNING

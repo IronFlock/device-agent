@@ -641,9 +641,9 @@ func TestRequestAppStateCancelsUpdateForTeardownStates(t *testing.T) {
 		t.Run(string(requested), func(t *testing.T) {
 			am, mc, mockTunnel, st, _, _ := amHarness(t)
 
-			// The UNINSTALLED teardown now removes the app's tunnels; not
-			// tunnel-capable keeps this a unit test.
+			// The UNINSTALLED teardown removes the app's tunnels: it has none.
 			mockTunnel.EXPECT().TunnelCapable().Return(false).Maybe()
+			mockTunnel.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 
 			// The teardown transitions call removeApp; an unsupported compose
 			// short-circuits it (no docker compose CLI) so the test stays a unit.

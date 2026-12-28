@@ -15,6 +15,7 @@ import (
 	"reagent/trust"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,12 +57,16 @@ type TunnelConfig struct {
 }
 
 // YAML config structures matching frp v0.65.0 format
-// frpcConfigMu guards the frpc config's route fields (ServerPort,
-// Transport.Protocol/ProxyURL), the admin port and credentials and their marshalling in
-// SaveConfig: the capability probe reads the route while a client restart
-// moves it (useRoute), and a status publish reads the admin port while a
-// restart re-picks it (SetAdminPort). One agent runs one tunnel manager, so one lock suffices; it
-// lives outside the config struct because yaml reads that by reflection.
+// frpcConfigMu guards the frpc config: its fields, the proxy list and the file
+// they are written to. Several apps sync their ports at once, the capability
+// probe reads the route while a client restart moves it (useRoute), and a status
+// publish reads the admin port while a restart re-picks it (SetAdminPort). A
+// change holds it from the first field to the written file (updateConfig), so
+// the file always is the latest state and never one half changed.
+//
+// Nothing that waits for the network or for frpc runs under it. One agent runs
+// one tunnel manager, so one lock suffices; it lives outside the config struct
+// because yaml reads that by reflection.
 var frpcConfigMu sync.Mutex
 
 type FrpcYamlConfig struct {
@@ -507,12 +512,23 @@ func (builder *TunnelConfigBuilder) route() tunnelRoute {
 // frpc reads these settings only at startup — a reload applies proxies alone —
 // so a running client keeps its route until it is restarted.
 func (builder *TunnelConfigBuilder) useRoute(route tunnelRoute) {
+	builder.updateConfig(func() bool {
+		builder.yamlConfig.ServerPort = route.Port
+		builder.yamlConfig.Transport.Protocol = route.Protocol
+		builder.yamlConfig.Transport.ProxyURL = route.ProxyURL
+		return true
+	})
+}
+
+// tunnelServer returns the address of the tunnel server, and the CA bundle and
+// the name its certificate is verified against (both "" when it is not).
+func (builder *TunnelConfigBuilder) tunnelServer() (addr, caFile, tlsName string) {
 	frpcConfigMu.Lock()
-	builder.yamlConfig.ServerPort = route.Port
-	builder.yamlConfig.Transport.Protocol = route.Protocol
-	builder.yamlConfig.Transport.ProxyURL = route.ProxyURL
-	frpcConfigMu.Unlock()
-	builder.SaveConfig()
+	defer frpcConfigMu.Unlock()
+	if transport := builder.yamlConfig.Transport; transport != nil && transport.TLS != nil {
+		caFile, tlsName = transport.TLS.TrustedCaFile, transport.TLS.ServerName
+	}
+	return builder.yamlConfig.ServerAddr, caFile, tlsName
 }
 
 // tunnelTLSServerName returns the name frpc must verify the frps certificate
@@ -567,8 +583,8 @@ var (
 // writeTunnelCA regenerates the bundle frpc.yaml's trustedCaFile points at, if
 // it points at one.
 func (builder *TunnelConfigBuilder) writeTunnelCA() {
-	transport := builder.yamlConfig.Transport
-	if transport == nil || transport.TLS == nil || transport.TLS.TrustedCaFile == "" {
+	_, caFile, _ := builder.tunnelServer()
+	if caFile == "" {
 		return
 	}
 
@@ -577,7 +593,7 @@ func (builder *TunnelConfigBuilder) writeTunnelCA() {
 		endpointURL = builder.appConfig.ReswarmConfig.DeviceEndpointURL
 	}
 
-	refreshTunnelCA(transport.TLS.TrustedCaFile, tunnelHostRoots, func() ([][]byte, error) {
+	refreshTunnelCA(caFile, tunnelHostRoots, func() ([][]byte, error) {
 		return tunnelEndpointCAs(endpointURL)
 	})
 }
@@ -734,9 +750,13 @@ func resolveTunnelProxy(controlAddr string, controlPort int, wssMode bool) strin
 }
 
 func (builder *TunnelConfigBuilder) GetTunnelConfig() ([]TunnelConfig, error) {
-	tunnelConfigs := make([]TunnelConfig, 0)
+	frpcConfigMu.Lock()
+	proxies := slices.Clone(builder.yamlConfig.Proxies)
+	frpcConfigMu.Unlock()
 
-	for _, proxy := range builder.yamlConfig.Proxies {
+	tunnelConfigs := make([]TunnelConfig, 0, len(proxies))
+
+	for _, proxy := range proxies {
 		// Only HTTP/HTTPS proxies persist a subdomain (AddTunnelConfig writes
 		// remotePort instead for TCP/UDP), so recover it from the proxy name —
 		// which is CreateTunnelID(subdomain, protocol) — whenever it is absent.
@@ -773,6 +793,22 @@ func (builder *TunnelConfigBuilder) GetTunnelConfig() ([]TunnelConfig, error) {
 }
 
 func (builder *TunnelConfigBuilder) AddTunnelConfig(conf TunnelConfig) {
+	builder.addTunnelConfigIf(conf, func() bool { return true })
+}
+
+// addTunnelConfigIf adds the tunnel only when wanted still says so. wanted is
+// asked under the lock the config is changed under: a removal that comes after
+// the question finds the tunnel in the config.
+func (builder *TunnelConfigBuilder) addTunnelConfigIf(conf TunnelConfig, wanted func() bool) (added bool) {
+	builder.updateConfig(func() bool {
+		added = wanted()
+		return added && builder.upsertProxy(conf)
+	})
+	return added
+}
+
+// upsertProxy reports whether it changed the config. Callers hold frpcConfigMu.
+func (builder *TunnelConfigBuilder) upsertProxy(conf TunnelConfig) bool {
 	tunnelID := CreateTunnelID(conf.Subdomain, string(conf.Protocol))
 
 	proxyConfig := ProxyConfig{
@@ -806,7 +842,7 @@ func (builder *TunnelConfigBuilder) AddTunnelConfig(conf TunnelConfig) {
 		if proxy.LocalPort == proxyConfig.LocalPort && proxy.LocalIP == proxyConfig.LocalIP &&
 			(proxyConfig.RemotePort == 0 || proxy.RemotePort == proxyConfig.RemotePort) {
 			log.Debug().Str("tunnelID", tunnelID).Msg("Tunnel already exists in config, skipping add")
-			return
+			return false
 		}
 
 		log.Info().Str("tunnelID", tunnelID).Int("oldLocalPort", proxy.LocalPort).Int("newLocalPort", proxyConfig.LocalPort).Msg("Updating existing tunnel config")
@@ -816,15 +852,17 @@ func (builder *TunnelConfigBuilder) AddTunnelConfig(conf TunnelConfig) {
 			proxyConfig.RemotePort = proxy.RemotePort
 		}
 		builder.yamlConfig.Proxies[i] = proxyConfig
-		builder.SaveConfig()
-		return
+		return true
 	}
 
 	builder.yamlConfig.Proxies = append(builder.yamlConfig.Proxies, proxyConfig)
-	builder.SaveConfig()
+	return true
 }
 
 func (builder *TunnelConfigBuilder) SetTunnelVariable(tunnelID string, key FrpcVariable, value string) {
+	frpcConfigMu.Lock()
+	defer frpcConfigMu.Unlock()
+
 	// Find and update existing proxy
 	for i := range builder.yamlConfig.Proxies {
 		if builder.yamlConfig.Proxies[i].Name == tunnelID {
@@ -850,6 +888,13 @@ func (builder *TunnelConfigBuilder) SetTunnelVariable(tunnelID string, key FrpcV
 }
 
 func (builder *TunnelConfigBuilder) RemoveTunnelVariable(tunnelID string) {
+	frpcConfigMu.Lock()
+	defer frpcConfigMu.Unlock()
+	builder.removeProxy(tunnelID)
+}
+
+// removeProxy drops the tunnel from the config. Callers hold frpcConfigMu.
+func (builder *TunnelConfigBuilder) removeProxy(tunnelID string) {
 	// Remove proxy with matching name
 	newProxies := []ProxyConfig{}
 	for _, proxy := range builder.yamlConfig.Proxies {
@@ -861,15 +906,19 @@ func (builder *TunnelConfigBuilder) RemoveTunnelVariable(tunnelID string) {
 }
 
 func (builder *TunnelConfigBuilder) Reset() {
-	// The running frpc keeps the admin credentials it started with; the
-	// reload that follows a reset must present those.
-	webServer := builder.yamlConfig.WebServer
-	*builder = initialize(builder.appConfig)
-	if webServer != nil {
-		builder.yamlConfig.WebServer.User = webServer.User
-		builder.yamlConfig.WebServer.Password = webServer.Password
-		builder.SaveConfig()
-	}
+	fresh := initialize(builder.appConfig)
+
+	builder.updateConfig(func() bool {
+		// The running frpc keeps the admin credentials it started with; the
+		// reload that follows a reset must present those.
+		webServer := builder.yamlConfig.WebServer
+		*builder = fresh
+		if webServer != nil {
+			builder.yamlConfig.WebServer.User = webServer.User
+			builder.yamlConfig.WebServer.Password = webServer.Password
+		}
+		return true
+	})
 }
 
 // adminUser is the user name of frpc's admin API; the password is random.
@@ -907,20 +956,23 @@ func pickAdminPort() int {
 
 // SetAdminPort re-picks the admin webserver port and persists it. Persisting
 // matters: frpc reads frpc.yaml, not our in-memory config, so without
-// SaveConfig a restart after "bind: address already in use" would spawn frpc
+// the save a restart after "bind: address already in use" would spawn frpc
 // on the very port that just failed.
 func (builder *TunnelConfigBuilder) SetAdminPort() {
 	port := pickAdminPort()
 
 	log.Debug().Msgf("Using port %d for Frp webserver", port)
 
-	frpcConfigMu.Lock()
-	builder.yamlConfig.WebServer.Port = port
-	frpcConfigMu.Unlock()
-	builder.SaveConfig()
+	builder.updateConfig(func() bool {
+		builder.yamlConfig.WebServer.Port = port
+		return true
+	})
 }
 
 func (builder *TunnelConfigBuilder) SetCommonVariable(key FrpcVariable, value string) {
+	frpcConfigMu.Lock()
+	defer frpcConfigMu.Unlock()
+
 	switch key {
 	case SERVER_ADDRESS:
 		builder.yamlConfig.ServerAddr = value
@@ -970,18 +1022,49 @@ func (builder *TunnelConfigBuilder) GetAdminAuth() (user, password string) {
 }
 
 func (builder *TunnelConfigBuilder) RemoveTunnelConfig(port TunnelConfig) {
-	tunnelID := CreateTunnelID(port.Subdomain, string(port.Protocol))
-	builder.RemoveTunnelVariable(tunnelID)
-	builder.SaveConfig()
+	builder.removeTunnelConfigIf(port, func() bool { return true })
+}
+
+// removeTunnelConfigIf is addTunnelConfigIf for a removal.
+func (builder *TunnelConfigBuilder) removeTunnelConfigIf(conf TunnelConfig, wanted func() bool) {
+	builder.changeConfig(func() bool {
+		if !wanted() {
+			return false
+		}
+		builder.removeProxy(CreateTunnelID(conf.Subdomain, string(conf.Protocol)))
+		return true
+	})
 }
 
 func (builder *TunnelConfigBuilder) SaveConfig() {
-	// Every config frpc reads must find the bundle it names, current.
-	builder.writeTunnelCA()
+	builder.updateConfig(func() bool { return true })
+}
 
+// updateConfig is changeConfig with a current CA bundle, for a change that
+// frpc connects with. A removal does without: it must not wait for the network,
+// and Start writes the bundle anew before a client reads it.
+func (builder *TunnelConfigBuilder) updateConfig(change func() bool) {
+	// Every config frpc reads must find the bundle it names, current. Before
+	// the lock: it asks the device endpoint for its certificates.
+	builder.writeTunnelCA()
+	builder.changeConfig(change)
+}
+
+// changeConfig runs change under frpcConfigMu and writes the file, still under
+// it, when change reports that there is something to write. change must not take
+// the lock itself.
+func (builder *TunnelConfigBuilder) changeConfig(change func() bool) {
 	frpcConfigMu.Lock()
+	defer frpcConfigMu.Unlock()
+
+	if change() {
+		builder.writeConfigFile()
+	}
+}
+
+// writeConfigFile writes the config where frpc reads it. Callers hold frpcConfigMu.
+func (builder *TunnelConfigBuilder) writeConfigFile() {
 	data, err := yaml.Marshal(builder.yamlConfig)
-	frpcConfigMu.Unlock()
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to marshal frpc config to YAML")
 		return

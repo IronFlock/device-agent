@@ -434,8 +434,9 @@ func TestCrashLoopWakeRowReadFailureKeepsAPendingUpdate(t *testing.T) {
 		RunAndReturn(func() bool { dispatched++; return false }).Maybe()
 
 	app := amSeed(t, st, 73, "rowless", common.RUNNING, common.PROD)
-	// No requested-state row is written for app 73: GetRequestedState fails,
-	// exercising the rowErr branch. (amSeed's AddApp writes the app row only.)
+	// No requested-state row for app 73: GetRequestedState fails, exercising
+	// the rowErr branch.
+	require.NoError(t, st.DeleteRequestedState(73, common.PROD))
 	// Align the in-memory target with the captured payload — amSeed defaults it
 	// to PRESENT, which would take the branch's "target changed" exit instead.
 	app.StateLock.Lock()

@@ -171,6 +171,11 @@ func (sm *StateMachine) updateLegacyApp(payload common.TransitionPayload, app *c
 // back to PRESENT, and VerifyState would then reconcile the app to PRESENT and
 // never return it to RUNNING. Persisting the live target instead lets VerifyState
 // drive it back to RUNNING.
+//
+// The port rules are kept for the same reason. A list pushed during the update
+// is in the row, and its sync was dropped; the payload still has the list the
+// update began with. The sync after the update reads the row, so it must find
+// the newest list there.
 func (sm *StateMachine) persistPostUpdateRequestedState(payload common.TransitionPayload, app *common.App) error {
 	payload.NewestVersion = app.Version
 	payload.PresentVersion = app.Version
@@ -193,7 +198,7 @@ func (sm *StateMachine) persistPostUpdateRequestedState(payload common.Transitio
 	payload.RequestedState = app.RequestedState
 	app.StateLock.Unlock()
 
-	return sm.StateObserver.AppStore.UpdateLocalRequestedState(payload)
+	return sm.StateObserver.AppStore.UpdateLocalRequestedStateAfterUpdate(payload)
 }
 
 // composeTransitionErr classifies an error from a cancelable compose command.

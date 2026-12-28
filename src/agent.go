@@ -186,12 +186,14 @@ func (agent *Agent) OnConnect(reconnect bool) error {
 	safe.Go(func() {
 		defer wg.Done()
 
-		err = agent.LogManager.ReviveDeadLogs()
+		// Its own err: the handler decides by the outer one, at the same time,
+		// whether the list of apps was fetched.
+		err := agent.LogManager.ReviveDeadLogs()
 		if err != nil {
 			log.Error().Stack().Err(err).Msg("failed to revive dead logs")
 		}
 
-		err := agent.LogManager.SetupEndpoints()
+		err = agent.LogManager.SetupEndpoints()
 		if err != nil {
 			log.Error().Stack().Err(err).Msg("failed to setup endpoints")
 		}

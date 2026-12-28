@@ -1,9 +1,9 @@
 package apps
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"regexp"
 	"testing"
 
 	dockercontainer "github.com/docker/docker/api/types/container"
@@ -16,9 +16,8 @@ import (
 	"reagent/testutil/builders"
 	"reagent/testutil/fakes"
 	"reagent/testutil/mocks"
+	"reagent/testutil/testlog"
 
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -175,10 +174,7 @@ func TestStartWithTheRecordedName(t *testing.T) {
 	})
 
 	t.Run("not on the device yet: pulled, which is no error", func(t *testing.T) {
-		var logged bytes.Buffer
-		prevLogger := log.Logger
-		log.Logger = zerolog.New(&logged)
-		t.Cleanup(func() { log.Logger = prevLogger })
+		logged := testlog.Capture(t)
 
 		sm, mc, st, cfg, app := imgHarness(t, common.REMOVED, "2.0.0")
 		payload := imgPayload(cfg, "2.0.0", "2.0.0")
@@ -190,8 +186,9 @@ func TestStartWithTheRecordedName(t *testing.T) {
 
 		_, _, err := sm.computeContainerConfigs(payload, app)
 		require.NoError(t, err)
-		assert.Contains(t, logged.String(), `"level":"info","message":"Image `+imgOwn("2.0.0")+` is not on the device yet, pulling`)
-		assert.NotContains(t, logged.String(), `"level":"error"`)
+		assert.Regexp(t, `"level":"info"[^\n]*"message":"Image `+regexp.QuoteMeta(imgOwn("2.0.0"))+` is not on the device yet, pulling`, logged())
+		// Of this image: what an earlier test left running may log errors of its own.
+		assert.NotRegexp(t, `"level":"error"[^\n]*`+regexp.QuoteMeta(imgOwn("2.0.0")), logged())
 	})
 
 	t.Run("after the fallback: the agent's own name, recorded", func(t *testing.T) {
