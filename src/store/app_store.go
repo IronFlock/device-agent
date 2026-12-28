@@ -152,6 +152,14 @@ func (am *AppStore) UpdateLocalRequestedState(payload common.TransitionPayload) 
 	return am.database.UpsertRequestedStateChange(payload)
 }
 
+// UpdateLocalRequestedStateAfterUpdate stores the requested state of an app
+// whose update has completed. payload is the one the update began with, so its
+// port rules may be older than the stored ones: those stay, and the payload's
+// are taken only where no list is stored.
+func (am *AppStore) UpdateLocalRequestedStateAfterUpdate(payload common.TransitionPayload) error {
+	return am.database.UpsertUpdatedRequestedState(payload)
+}
+
 // SetInstalledImage records the reference the device really pulled or ran
 // version of the app under (TransitionPayload.InstalledImage). Best effort: a
 // database that cannot record it leaves the agent with the other names.
@@ -294,6 +302,45 @@ func (am *AppStore) UpdateRequestedStatesWithRemote() error {
 	return nil
 }
 
+// parseRequestedAppStates reads the platform's list of the device's apps. What
+// is not on the list is removed from the device, so an answer that does not say
+// for certain which apps are on it is an error as a whole: one that is no list,
+// or one with an entry that lacks the key, the stage or the name its app is
+// stored and its container is named under. An empty list is a device without
+// apps. Another field of the wrong type is left out, the rest is taken.
+func parseRequestedAppStates(arguments []interface{}) ([]common.DeviceSyncResponse, error) {
+	if len(arguments) == 0 {
+		return nil, errors.New("the list of requested app states is missing in the answer")
+	}
+	byteArr, err := json.Marshal(arguments[0])
+	if err != nil {
+		return nil, err
+	}
+
+	var states []common.DeviceSyncResponse
+	err = json.Unmarshal(byteArr, &states)
+	var wrongType *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &wrongType) {
+		return nil, fmt.Errorf("failed to parse the requested app states: %w", err)
+	}
+	if states == nil {
+		return nil, errors.Join(errors.New("the requested app states are not a list"), err)
+	}
+	for i, state := range states {
+		stage := common.Stage(state.Stage)
+		if state.AppKey == 0 || state.AppName == "" || (stage != common.PROD && stage != common.DEV) {
+			return nil, errors.Join(fmt.Errorf("entry %d of %d requested app states has no usable app key, stage or name (key %d, stage %q, name %q)",
+				i+1, len(states), state.AppKey, state.Stage, state.AppName), err)
+		}
+	}
+	if err != nil {
+		log.Warn().Err(err).Msg("A field of the requested app states has the wrong type and is left out")
+	}
+	return states, nil
+}
+
+// FetchRequestedAppStates asks the platform which apps the device is to have. An
+// error means the list is not known, never that it is empty.
 func (am *AppStore) FetchRequestedAppStates() ([]common.TransitionPayload, error) {
 	ctx := context.Background()
 	config := am.Messenger.GetConfig()
@@ -305,13 +352,10 @@ func (am *AppStore) FetchRequestedAppStates() ([]common.TransitionPayload, error
 	if err != nil {
 		return []common.TransitionPayload{}, err
 	}
-	byteArr, err := json.Marshal(result.Arguments[0])
+	deviceSyncStateResponse, err := parseRequestedAppStates(result.Arguments)
 	if err != nil {
 		return []common.TransitionPayload{}, err
 	}
-
-	deviceSyncStateResponse := make([]common.DeviceSyncResponse, 0)
-	_ = json.Unmarshal(byteArr, &deviceSyncStateResponse)
 
 	appPayloads := make([]common.TransitionPayload, 0)
 	for _, deviceSyncState := range deviceSyncStateResponse {

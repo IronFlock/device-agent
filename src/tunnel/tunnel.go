@@ -102,6 +102,18 @@ const (
 	tunnelStatePollInterval = 10 * time.Second
 )
 
+const (
+	// defaultReloadRetryBackoff is the wait before a failed reload is repeated
+	// for the first time; it doubles from there up to maxReloadRetryBackoff.
+	defaultReloadRetryBackoff = 10 * time.Second
+	maxReloadRetryBackoff     = 5 * time.Minute
+)
+
+// ErrTunnelRemoved is what AddTunnel returns when the tunnel was removed while
+// it was still being added. The removal is the newer request, so nothing was
+// opened, or it is closed again.
+var ErrTunnelRemoved = errors.New("the tunnel was removed while it was being added")
+
 func (c TunnelCapability) String() string {
 	switch c {
 	case CapabilityStarting:
@@ -146,6 +158,8 @@ type FrpTunnelManager struct {
 	// supervisionStop is closed by Stop, which ends a supervisor waiting to
 	// retry: a client stopped on purpose stays stopped. Guarded by startMu.
 	supervisionStop chan struct{}
+	// owedReload repeats a reload that failed (see oweReload).
+	owedReload owedReload
 
 	configBuilder TunnelConfigBuilder
 	config        *config.Config
@@ -228,6 +242,23 @@ func (run *frpcRun) exit() (lost bool, ranFor time.Duration) {
 	return run.established && !run.stopped, time.Since(run.spawned)
 }
 
+// owedReload is the reload frpc still has to do: the config file changed and the
+// reload that was to apply it failed, so frpc may go on serving a tunnel that is
+// in no config any longer.
+type owedReload struct {
+	mu sync.Mutex
+	// timer runs the next try. Not nil means that a reload is owed.
+	timer *time.Timer
+	// failures paces the tries (oweReload).
+	failures int
+	// marks counts the calls of oweReload. A reload settles only what was owed
+	// when it began: it may have read the file before a later change.
+	marks uint64
+	// backoff is the wait after the first failure. A field so tests can shorten
+	// it; zero falls back to defaultReloadRetryBackoff.
+	backoff time.Duration
+}
+
 // errFrpcExitedDuringStart fails a Start whose client died before Start could
 // hand it over.
 var errFrpcExitedDuringStart = errors.New("frpc exited while it was starting")
@@ -256,6 +287,9 @@ type FullURL struct {
 type Tunnel struct {
 	Error  string
 	Config TunnelConfig
+	// written says that this add has put its entry into the frpc config: a
+	// removal that began before the add leaves that entry alone.
+	written bool
 }
 
 type AppTunnel struct {
@@ -493,8 +527,11 @@ func (frpTm *FrpTunnelManager) frpsReachable() error {
 // periodic capability probe. frps logs every connection that closes before
 // sending a byte as a WARNING, which would be one per device per minute.
 func (frpTm *FrpTunnelManager) routeReachable(route tunnelRoute, openWebsocket bool) error {
-	yamlConfig := frpTm.configBuilder.yamlConfig
-	addr := net.JoinHostPort(yamlConfig.ServerAddr, strconv.Itoa(route.Port))
+	serverAddr, caFile, serverName := frpTm.configBuilder.tunnelServer()
+	if serverName == "" {
+		serverName = serverAddr // frpc's own fallback
+	}
+	addr := net.JoinHostPort(serverAddr, strconv.Itoa(route.Port))
 
 	conn, err := dialTunnelServer(addr, route.ProxyURL)
 	if errors.Is(err, errUnprobeableProxy) {
@@ -505,15 +542,6 @@ func (frpTm *FrpTunnelManager) routeReachable(route tunnelRoute, openWebsocket b
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-
-	caFile := ""
-	serverName := yamlConfig.ServerAddr // frpc's own fallback
-	if yamlConfig.Transport != nil && yamlConfig.Transport.TLS != nil {
-		caFile = yamlConfig.Transport.TLS.TrustedCaFile
-		if yamlConfig.Transport.TLS.ServerName != "" {
-			serverName = yamlConfig.Transport.TLS.ServerName
-		}
-	}
 
 	if route.Protocol != "wss" {
 		if caFile == "" {
@@ -1094,6 +1122,9 @@ func (frpTm *FrpTunnelManager) Start() error {
 		return err
 	}
 
+	// The client before this one is gone, and this one reads the whole config.
+	frpTm.settleReload(frpTm.reloadMarks())
+
 	err = frpCommand.Start()
 	if err != nil {
 		cancelNotifyContext()
@@ -1534,7 +1565,79 @@ func (frpTm *FrpTunnelManager) reserveRemotePort(port uint64, protocol Protocol,
 	return remotePort, nil
 }
 
+// oweReload notes that frpc has to read its config once more, and repeats the
+// reload until one succeeds or a client starts (it reads the whole config). One
+// try is pending at a time, and the wait between two doubles up to
+// maxReloadRetryBackoff. A reload that anything else asks for meanwhile settles
+// it as well.
+func (frpTm *FrpTunnelManager) oweReload() {
+	owed := &frpTm.owedReload
+	owed.mu.Lock()
+	defer owed.mu.Unlock()
+
+	owed.marks++
+	if owed.timer != nil {
+		return
+	}
+
+	backoff := owed.backoff
+	if backoff <= 0 {
+		backoff = defaultReloadRetryBackoff
+	}
+	for i := 0; i < owed.failures && backoff < maxReloadRetryBackoff; i++ {
+		backoff *= 2
+	}
+	owed.failures++
+	owed.timer = time.AfterFunc(min(backoff, maxReloadRetryBackoff), func() {
+		safe.Run(frpTm.retryOwedReload)
+	})
+}
+
+// reloadMarks is what settleReload takes: read it before the reload begins.
+func (frpTm *FrpTunnelManager) reloadMarks() uint64 {
+	frpTm.owedReload.mu.Lock()
+	defer frpTm.owedReload.mu.Unlock()
+	return frpTm.owedReload.marks
+}
+
+// settleReload drops the owed reload, unless another was noted since marks.
+func (frpTm *FrpTunnelManager) settleReload(marks uint64) {
+	owed := &frpTm.owedReload
+	owed.mu.Lock()
+	defer owed.mu.Unlock()
+
+	if owed.marks != marks {
+		return
+	}
+	if owed.timer != nil {
+		owed.timer.Stop()
+		owed.timer = nil
+	}
+	owed.failures = 0
+}
+
+func (frpTm *FrpTunnelManager) retryOwedReload() {
+	owed := &frpTm.owedReload
+	owed.mu.Lock()
+	owed.timer = nil
+	owed.mu.Unlock()
+
+	if !frpTm.clientAlive.Load() {
+		// No client, no tunnel, and the next one reads the whole config. A
+		// Reload would start one, also after a deliberate Stop.
+		frpTm.settleReload(frpTm.reloadMarks())
+		return
+	}
+
+	log.Info().Msg("Repeating a reload of the tunnel client that failed")
+	// Logs a failure and notes it as owed again.
+	_ = frpTm.Reload()
+}
+
+// Reload has frpc read its config again. A reload that fails is repeated in the
+// background (oweReload), whatever the caller does with the error.
 func (frpTm *FrpTunnelManager) Reload() error {
+	marks := frpTm.reloadMarks()
 	frpcPath := filesystem.GetTunnelBinaryPath(frpTm.config, "frpc")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancel()
@@ -1548,6 +1651,7 @@ func (frpTm *FrpTunnelManager) Reload() error {
 		// differently (and localized), so a client known not to be running
 		// counts as well.
 		log.Error().Err(err).Msgf("Error while reloading frp client config: %s", string(output))
+		frpTm.oweReload()
 		if !frpTm.clientAlive.Load() || strings.Contains(string(output), "connect: connection refused") || strings.Contains(string(output), "api status code") {
 			log.Warn().Msg("frpc appears to not be running, attempting to start it")
 			safe.Go(func() {
@@ -1560,6 +1664,7 @@ func (frpTm *FrpTunnelManager) Reload() error {
 		return err
 	}
 
+	frpTm.settleReload(marks)
 	return nil
 }
 
@@ -1651,8 +1756,35 @@ func (frpTm *FrpTunnelManager) GetStateById(tunnelID string) (TunnelState, error
 	return TunnelState{}, errdefs.ErrNotFound
 }
 
+// GetTunnelConfig lists the tunnels in the frpc config, and those that are only
+// claimed so far because AddTunnel still waits for their remote port: whoever
+// looks for tunnels to remove must find these too.
 func (frpTm *FrpTunnelManager) GetTunnelConfig() ([]TunnelConfig, error) {
-	return frpTm.configBuilder.GetTunnelConfig()
+	configs, err := frpTm.configBuilder.GetTunnelConfig()
+	if err != nil {
+		return nil, err
+	}
+
+	written := make(map[string]struct{}, len(configs))
+	for _, cfg := range configs {
+		written[cfg.Name] = struct{}{}
+	}
+
+	// After the config: a tunnel written between the two reads is still claimed.
+	frpTm.tunnelsLock.RLock()
+	defer frpTm.tunnelsLock.RUnlock()
+	for tunnelID, tnl := range frpTm.activeTunnelConfigs {
+		if _, ok := written[tunnelID]; ok {
+			continue
+		}
+		cfg := tnl.Config
+		cfg.Name = tunnelID
+		if appName, declaredPort, stage, ok := ParseSubdomain(cfg.Subdomain); ok {
+			cfg.AppName, cfg.DeclaredPort, cfg.Stage = appName, declaredPort, stage
+		}
+		configs = append(configs, cfg)
+	}
+	return configs, nil
 }
 
 func (frpTm *FrpTunnelManager) AllStatus() ([]TunnelStatus, error) {
@@ -1766,7 +1898,8 @@ func (frpTm *FrpTunnelManager) Status(tunnelID string) (TunnelStatus, error) {
 	return TunnelStatus{}, errdefs.ErrNotFound
 }
 
-// Tries to reserve an external port for kubernetes, updates the frpc client config and reloads the config file
+// Tries to reserve an external port for kubernetes, updates the frpc client config and reloads the config file.
+// Returns ErrTunnelRemoved when RemoveTunnel was called for the tunnel meanwhile.
 func (frpTm *FrpTunnelManager) AddTunnel(config TunnelConfig) (TunnelConfig, error) {
 	log.Debug().Str("subdomain", config.Subdomain).Str("protocol", string(config.Protocol)).Msg("AddTunnel called")
 	tunnelId := CreateTunnelID(config.Subdomain, string(config.Protocol))
@@ -1788,6 +1921,14 @@ func (frpTm *FrpTunnelManager) AddTunnel(config TunnelConfig) (TunnelConfig, err
 	claimed := &Tunnel{Config: config}
 	frpTm.activeTunnelConfigs[tunnelId] = claimed
 	frpTm.tunnelsLock.Unlock()
+
+	// Whether the claim still stands. RemoveTunnel drops it, and a later add of
+	// the same tunnel makes its own.
+	claimHeld := func() bool {
+		frpTm.tunnelsLock.RLock()
+		defer frpTm.tunnelsLock.RUnlock()
+		return frpTm.activeTunnelConfigs[tunnelId] == claimed
+	}
 
 	// Any failure must release the claim — leaving it would make every later
 	// sync "skip add" against a tunnel that never came up.
@@ -1818,12 +1959,32 @@ func (frpTm *FrpTunnelManager) AddTunnel(config TunnelConfig) (TunnelConfig, err
 		frpTm.tunnelsLock.Unlock()
 	}
 
-	frpTm.configBuilder.AddTunnelConfig(config)
+	// Reserving the port can take long, and the tunnel may have been removed
+	// meanwhile. A remote port reserved for nothing is not handed back: the
+	// server has no call for that from a device, as after any removal.
+	writeEntry := func() bool {
+		frpTm.tunnelsLock.Lock()
+		defer frpTm.tunnelsLock.Unlock()
+		claimed.written = frpTm.activeTunnelConfigs[tunnelId] == claimed
+		return claimed.written
+	}
+	if !frpTm.configBuilder.addTunnelConfigIf(config, writeEntry) {
+		log.Info().Str("tunnelID", tunnelId).Msg("Not adding a tunnel that was removed meanwhile")
+		return TunnelConfig{}, ErrTunnelRemoved
+	}
 
 	if err := frpTm.Reload(); err != nil {
-		// Rollback the config change if reload fails
-		frpTm.configBuilder.RemoveTunnelConfig(config)
+		// Rollback the config change if reload fails. Not once the claim is
+		// gone: the entry is removed then, or belongs to a later add.
+		frpTm.configBuilder.removeTunnelConfigIf(config, claimHeld)
+		// frpc may have read the config all the same (a reload that timed out).
+		frpTm.oweReload()
 		return fail(err)
+	}
+
+	if !claimHeld() {
+		// RemoveTunnel took it out of the config again and reloads frpc itself.
+		return TunnelConfig{}, ErrTunnelRemoved
 	}
 
 	frpTm.tunnelsLock.Lock()
@@ -1833,6 +1994,9 @@ func (frpTm *FrpTunnelManager) AddTunnel(config TunnelConfig) (TunnelConfig, err
 	return config, nil
 }
 
+// RemoveTunnel takes a tunnel out of the bookkeeping, the config and frpc. It
+// works without a running client too, and does not start one: the next client
+// reads the config without the tunnel.
 func (frpTm *FrpTunnelManager) RemoveTunnel(conf TunnelConfig) error {
 	log.Debug().Str("subdomain", conf.Subdomain).Str("protocol", string(conf.Protocol)).Msg("RemoveTunnel called")
 	tunnelId := CreateTunnelID(conf.Subdomain, string(conf.Protocol))
@@ -1847,8 +2011,23 @@ func (frpTm *FrpTunnelManager) RemoveTunnel(conf TunnelConfig) error {
 	}
 	frpTm.tunnelsLock.Unlock()
 
-	// Always remove from config file regardless of whether it's in memory
-	frpTm.configBuilder.RemoveTunnelConfig(conf)
+	// Always remove from config file regardless of whether it's in memory. Only
+	// the entry of an add that came after the claim was dropped above stays. One
+	// that has not written its entry yet does not count: what stands there is
+	// older, and would be left over if that add fails.
+	frpTm.configBuilder.removeTunnelConfigIf(conf, func() bool {
+		frpTm.tunnelsLock.RLock()
+		defer frpTm.tunnelsLock.RUnlock()
+		later := frpTm.activeTunnelConfigs[tunnelId]
+		return later == nil || !later.written
+	})
+
+	if !frpTm.clientAlive.Load() {
+		// Noted all the same: a client that starts at this moment may have read
+		// the config just before the change. Without one the note is dropped.
+		frpTm.oweReload()
+		return nil
+	}
 
 	err := frpTm.Reload()
 	if err != nil {

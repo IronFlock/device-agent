@@ -23,14 +23,15 @@ const QueryInsertDeviceStateHistoryEntry = `INSERT INTO DeviceStateHistory(inter
 const QueryUpsertLogHistoryEntry = `INSERT INTO LogHistory(app_name, app_key, stage, log_type, log) VALUES (?, ?, ?, ?, ?) ON conflict(app_name, app_key, stage, log_type) do update set log = excluded.log`
 const QueryUpdateLogHistoryEntries = `UPDATE LogHistory SET log = ? WHERE app_name = ? AND app_key = ? AND stage = ?`
 
-const QueryUpsertRequestedStateEntry = `INSERT INTO RequestedAppStates(app_name, app_key, stage, version, present_version, newest_version, current_state, manually_requested_state, requestor_account_key, device_owner_account_key, release_key, new_release_key, request_update, environment_variables, environment_template, ports, docker_compose, new_docker_compose, privileged, new_privileged, timestamp)
+// queryUpsertRequestedState writes every column but the port rules of a row that
+// exists already; the two statements below add what happens to those.
+const queryUpsertRequestedState = `INSERT INTO RequestedAppStates(app_name, app_key, stage, version, present_version, newest_version, current_state, manually_requested_state, requestor_account_key, device_owner_account_key, release_key, new_release_key, request_update, environment_variables, environment_template, ports, docker_compose, new_docker_compose, privileged, new_privileged, timestamp)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict(app_name, app_key, stage) do update set
 present_version = excluded.present_version,
 newest_version = excluded.newest_version,
 release_key = excluded.release_key,
 environment_variables = excluded.environment_variables,
 environment_template = excluded.environment_template,
-ports = excluded.ports,
 docker_compose = excluded.docker_compose,
 new_docker_compose = excluded.new_docker_compose,
 privileged = excluded.privileged,
@@ -41,6 +42,16 @@ current_state=excluded.current_state,
 requestor_account_key=excluded.requestor_account_key,
 device_owner_account_key = CASE WHEN excluded.device_owner_account_key > 0 THEN excluded.device_owner_account_key ELSE device_owner_account_key END,
 request_update=excluded.request_update`
+
+const QueryUpsertRequestedStateEntry = queryUpsertRequestedState + `,
+ports = excluded.ports`
+
+// QueryUpsertUpdatedRequestedStateEntry keeps the port rules the row has and
+// takes the given ones only where it has no list (nil is stored as null). One
+// statement, so a write from another goroutine cannot come between the look at
+// the row and the change.
+const QueryUpsertUpdatedRequestedStateEntry = queryUpsertRequestedState + `,
+ports = CASE WHEN coalesce(ports, '') IN ('', 'null') THEN excluded.ports ELSE ports END`
 
 const QueryDeleteAppStateByAppKeyAndStage = `DELETE FROM AppStates WHERE app_key = ? AND stage = ?`
 const QueryDeleteRequestedStateByAppKeyAndStage = `DELETE FROM RequestedAppStates WHERE app_key = ? AND stage = ?`

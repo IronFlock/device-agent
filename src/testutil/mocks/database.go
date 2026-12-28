@@ -1009,3 +1009,54 @@ func (_c *Database_UpsertRequestedStateChange_Call) RunAndReturn(run func(payloa
 	_c.Call.Return(run)
 	return _c
 }
+
+// UpsertUpdatedRequestedState provides a mock function for the type Database
+func (_mock *Database) UpsertUpdatedRequestedState(payload common.TransitionPayload) error {
+	ret := _mock.Called(payload)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpsertUpdatedRequestedState")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(common.TransitionPayload) error); ok {
+		r0 = returnFunc(payload)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Database_UpsertUpdatedRequestedState_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpsertUpdatedRequestedState'
+type Database_UpsertUpdatedRequestedState_Call struct {
+	*mock.Call
+}
+
+// UpsertUpdatedRequestedState is a helper method to define mock.On call
+//   - payload common.TransitionPayload
+func (_e *Database_Expecter) UpsertUpdatedRequestedState(payload any) *Database_UpsertUpdatedRequestedState_Call {
+	return &Database_UpsertUpdatedRequestedState_Call{Call: _e.mock.On("UpsertUpdatedRequestedState", payload)}
+}
+
+func (_c *Database_UpsertUpdatedRequestedState_Call) Run(run func(payload common.TransitionPayload)) *Database_UpsertUpdatedRequestedState_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 common.TransitionPayload
+		if args[0] != nil {
+			arg0 = args[0].(common.TransitionPayload)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *Database_UpsertUpdatedRequestedState_Call) Return(err error) *Database_UpsertUpdatedRequestedState_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Database_UpsertUpdatedRequestedState_Call) RunAndReturn(run func(payload common.TransitionPayload) error) *Database_UpsertUpdatedRequestedState_Call {
+	_c.Call.Return(run)
+	return _c
+}

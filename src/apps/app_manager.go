@@ -2,7 +2,9 @@ package apps
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"reagent/common"
 	"reagent/diskguard"
 	"reagent/errdefs"
@@ -229,10 +231,20 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 		return err
 	}
 
-	if len(portRules) == 0 {
-		// Nothing to reconcile or persist: the rule list this would write back
-		// is the one the cloud just sent us.
+	if payload.Ports == nil {
+		// No list at all (null in the sync answer and in the stored row): the
+		// platform holds no port rules for this app, which says nothing about
+		// the tunnels that stand. An empty list is different: it names no port,
+		// so the app keeps no tunnel.
 		return nil
+	}
+
+	// Before the rules are gone through, so that a remote port one of these
+	// tunnels held is free again for the rule that asks for it now.
+	var closedPorts []uint64
+	tunnelsRemoved := false
+	if tunnelsAvailable {
+		closedPorts, tunnelsRemoved = am.removeUnlistedTunnels(payload, portRules)
 	}
 
 	newPorts := make([]common.PortForwardRule, 0)
@@ -249,6 +261,10 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 		}
 	}
 
+	// tunnelsChanged: whether this pass opened or closed a tunnel; opened are
+	// the ones it opened.
+	tunnelsChanged := tunnelsRemoved
+	var opened []tunnel.TunnelConfig
 	for _, portRule := range portRules {
 		subdomain := tunnel.CreateSubdomain(tunnel.Protocol(portRule.Protocol), uint64(globalConfig.ReswarmConfig.DeviceKey), payload.AppName, portRule.Port, payload.Stage)
 		tunnelID := tunnel.CreateTunnelID(subdomain, portRule.Protocol)
@@ -261,6 +277,11 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 			reservedRemote = portRule.ReservedRemotePort
 		}
 		wantRemote := portRule.RemotePort
+		if isWebProtocol(portRule.Protocol) {
+			// Reached by its label. A number here is left over from the time
+			// the port was declared tcp or udp.
+			wantRemote = 0
+		}
 		if reservedRemote != 0 {
 			wantRemote = reservedRemote
 		}
@@ -373,10 +394,18 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 						}
 
 						added, addErr := am.tunnelManager.AddTunnel(tunnelConfig)
-						if after, ok := am.noteTunnelAdd(tunnelID, rebuilding, addErr != nil); ok {
+						tunnelsChanged = true
+						removedMeanwhile := errors.Is(addErr, tunnel.ErrTunnelRemoved)
+						if removedMeanwhile {
+							// No failure of the tunnel: another pass removed it
+							// while this one was adding it. Look again once both
+							// are over.
+							log.Info().Str("tunnelID", tunnelID).Msg("Tunnel was removed by another sync while it was being added")
+							needResync(rebuildBackoffBase)
+						} else if after, ok := am.noteTunnelAdd(tunnelID, rebuilding, addErr != nil); ok {
 							needResync(after)
 						}
-						if addErr != nil {
+						if addErr != nil && !removedMeanwhile {
 							// Keep the incoming rule as-is rather than
 							// persisting the zero config a failed add returns.
 							log.Error().Stack().Err(addErr).Msg("Failed to add tunnel")
@@ -399,8 +428,9 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 									am.writeAppLog(payload.ContainerName.Prod, fmt.Sprintf("Reserved tunnel port %d for port %d could not be established: %v. Reserved ports are never reassigned automatically - free the port or change the reservation.", reservedRemote, portRule.Port, addErr))
 								}
 							}
-						} else {
+						} else if addErr == nil {
 							newConfig = added
+							opened = append(opened, tunnelConfig)
 						}
 					}
 				}
@@ -413,6 +443,7 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 				if am.tunnelManager.Get(tunnelID) != nil || am.tunnelInConfigFile(tunnelID) {
 					log.Info().Str("tunnelID", tunnelID).Str("state", string(curAppState)).
 						Msg("Removing the tunnel of a development run that is not running")
+					tunnelsChanged = true
 					err := am.tunnelManager.RemoveTunnel(tunnel.TunnelConfig{
 						Subdomain:  subdomain,
 						AppName:    payload.AppName,
@@ -452,6 +483,7 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 			}
 
 			log.Info().Str("tunnelID", tunnelID).Msg("Removing tunnel as it is not active")
+			tunnelsChanged = true
 			err := am.tunnelManager.RemoveTunnel(tunnelConfig)
 			if err != nil {
 				log.Error().Stack().Err(err).Msg("Failed to remove tunnel")
@@ -497,6 +529,45 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 		liveRules = append(liveRules, liveRule)
 	}
 
+	announcedRules := newPorts
+	if payload.Stage == common.DEV {
+		announcedRules = liveRules
+	}
+
+	// An add or a reload can take long, and a new list can have arrived and been
+	// gone through meanwhile. What this pass opened or closed after that goes by
+	// the old one. What it found is out of date then: it reports nothing, and
+	// the stored list is gone through once more.
+	if tunnelsChanged {
+		outdated, err := am.portRulesOutdated(payload, portRules)
+		if errors.Is(err, errdefs.ErrNotFound) && len(opened) > 0 {
+			// The app was torn down meanwhile, and its tunnels with it: nothing
+			// would lead to the ones opened since. If the row is back (a new
+			// install), the sync below brings up what that one wants.
+			for _, cfg := range opened {
+				log.Info().Str("app", payload.AppName).Str("subdomain", cfg.Subdomain).
+					Msg("Removing a tunnel that was opened while its app was removed")
+				if err := am.tunnelManager.RemoveTunnel(cfg); err != nil {
+					log.Error().Stack().Err(err).Str("subdomain", cfg.Subdomain).Msg("Failed to remove the tunnel of a removed app")
+				}
+			}
+			outdated = true
+		} else if err != nil && !errors.Is(err, errdefs.ErrNotFound) {
+			// Not known: what the pass did stays, and is looked at again.
+			log.Error().Err(err).Str("app", payload.AppName).Msg("Failed to compare the port rules with the stored ones")
+			needResync(rebuildBackoffBase)
+		}
+
+		if outdated {
+			log.Info().Str("app", payload.AppName).Str("stage", string(payload.Stage)).
+				Msg("The port rules changed during the sync; syncing again")
+			// The next pass does not know which tunnels this one closed.
+			removeClosedRemotePortEnvFiles(globalConfig, payload.Stage, payload.AppName, closedPorts, announcedRules)
+			am.schedulePortSyncRetry(payload.AppKey, payload.Stage, 0)
+			return nil
+		}
+	}
+
 	// A pass that looked at the tunnels and found none needing another look
 	// makes a pending re-sync moot. While the device cannot tunnel nothing was
 	// looked at, so a pending one is left alone; the capability coming back
@@ -530,22 +601,46 @@ func (am *AppManager) syncPortState(payload common.TransitionPayload, app *commo
 	// so running containers see fresh tunnel ports without a restart. A
 	// development run's tcp/udp tunnels come up only once its container runs,
 	// so the files are how it learns their ports.
-	if payload.Stage == common.DEV {
-		refreshRemotePortEnvFiles(globalConfig, payload.Stage, payload.AppName, liveRules)
-	} else {
-		refreshRemotePortEnvFiles(globalConfig, payload.Stage, payload.AppName, newPorts)
-	}
+	removeClosedRemotePortEnvFiles(globalConfig, payload.Stage, payload.AppName, closedPorts, announcedRules)
+	refreshRemotePortEnvFiles(globalConfig, payload.Stage, payload.AppName, announcedRules)
 
 	// err = am.AppStore.UpdateLocalRequestedState(payload)
 	// if err != nil {
 	// 	return err
 	// }
 
-	if tunnelsAvailable {
+	// An app without ports has a tunnel state to report only when it just lost
+	// its tunnels.
+	if tunnelsAvailable && (len(portRules) > 0 || tunnelsRemoved) {
 		_ = am.UpdateTunnelState()
 	}
 
 	return nil
+}
+
+// portRulesOutdated reports whether the stored list opens other ports than the
+// rules a sync pass went through: another port, protocol or switch. A newer list
+// is stored before it is synced. Without a stored list there is nothing newer.
+// errdefs.ErrNotFound: the app has no stored state any longer. Any other error
+// says nothing about its ports.
+func (am *AppManager) portRulesOutdated(payload common.TransitionPayload, portRules []common.PortForwardRule) (bool, error) {
+	stored, err := am.AppStore.GetRequestedState(payload.AppKey, payload.Stage)
+	if err != nil || stored.Ports == nil {
+		return false, err
+	}
+	storedRules, err := tunnel.InterfaceToPortForwardRule(stored.Ports)
+	if err != nil {
+		return false, err
+	}
+
+	opened := func(rules []common.PortForwardRule) map[string]bool {
+		ports := make(map[string]bool, len(rules))
+		for _, rule := range rules {
+			ports[fmt.Sprintf("%d/%s", rule.Port, rule.Protocol)] = rule.Active
+		}
+		return ports
+	}
+	return !maps.Equal(opened(storedRules), opened(portRules)), nil
 }
 
 // tunnelProxyAlive reports whether frpc actually serves a proxy for this
@@ -728,7 +823,7 @@ func (am *AppManager) schedulePortSyncRetry(appKey uint64, stage common.Stage, a
 		}
 		am.tunnelRebuildLock.Unlock()
 
-		log.Info().Uint64("app_key", appKey).Str("stage", string(stage)).Msg("Re-syncing an app's tunnels: one of them failed to come up")
+		log.Info().Uint64("app_key", appKey).Str("stage", string(stage)).Msg("Re-syncing an app's tunnels: one of them failed to come up, or its port rules changed meanwhile")
 		// Outside tunnelRebuildLock: syncPortState takes it itself.
 		safe.Run(func() { am.retryPortSync(appKey, stage) })
 	})
@@ -778,6 +873,11 @@ func (am *AppManager) retryPortSync(appKey uint64, stage common.Stage) {
 	payload, err := am.AppStore.GetRequestedState(appKey, stage)
 	if err != nil {
 		// A completed teardown deletes the row; the in-memory app outlives it.
+		// A read that failed is tried again.
+		if !errors.Is(err, errdefs.ErrNotFound) {
+			log.Error().Err(err).Uint64("app_key", appKey).Msg("Failed to read the requested state to re-sync an app's tunnels")
+			am.schedulePortSyncRetry(appKey, stage, rebuildBackoffMax)
+		}
 		return
 	}
 
@@ -833,6 +933,71 @@ func (am *AppManager) tunnelInConfigFile(tunnelID string) bool {
 	return false
 }
 
+// removeUnlistedTunnels removes the tunnels of one install of an app (its PROD
+// install, or its development run) that its rule list does not name. A tunnel is
+// identified by port and protocol, so a release that declares a port with
+// another protocol, or no longer declares it, leaves a tunnel that no rule
+// speaks for: going through the rules never reaches it. File-driven
+// (GetTunnelConfig) like RemoveAppTunnels, so proxies left over from a previous
+// agent run are found too.
+//
+// It runs on every sync pass: without such a tunnel it only reads, no config
+// rewrite and no frpc reload. A removal that fails is logged and holds nothing
+// up.
+//
+// Returns the declared ports of the removed tcp/udp tunnels, whose remote ports
+// are not to be announced any longer, and whether any tunnel was removed.
+func (am *AppManager) removeUnlistedTunnels(payload common.TransitionPayload, portRules []common.PortForwardRule) (closedPorts []uint64, removed bool) {
+	configs, err := am.tunnelManager.GetTunnelConfig()
+	if err != nil {
+		log.Error().Stack().Err(err).Str("app", payload.AppName).Msg("Failed to list tunnel configs to find tunnels without a port rule")
+		return nil, false
+	}
+
+	deviceKey := uint64(am.StateMachine.Container.GetConfig().ReswarmConfig.DeviceKey)
+	listed := make(map[string]struct{}, len(portRules))
+	for _, portRule := range portRules {
+		subdomain := tunnel.CreateSubdomain(tunnel.Protocol(portRule.Protocol), deviceKey, payload.AppName, portRule.Port, payload.Stage)
+		listed[tunnel.CreateTunnelID(subdomain, portRule.Protocol)] = struct{}{}
+	}
+
+	for _, cfg := range configs {
+		if !isAppTunnel(cfg, payload.AppName, payload.Stage) {
+			continue
+		}
+		tunnelID := tunnel.CreateTunnelID(cfg.Subdomain, string(cfg.Protocol))
+		if _, ok := listed[tunnelID]; ok {
+			continue
+		}
+
+		log.Info().Str("app", payload.AppName).Str("stage", string(payload.Stage)).Str("tunnelID", tunnelID).
+			Msg("Removing a tunnel that no port rule of the app names")
+		if err := am.tunnelManager.RemoveTunnel(cfg); err != nil {
+			log.Error().Stack().Err(err).Str("tunnelID", tunnelID).Msg("Failed to remove a tunnel without a port rule")
+		}
+
+		// Nothing of it carries over to a later tunnel of the same id.
+		am.noteTunnelHealthy(tunnelID)
+		am.forgetLabelTooLong(tunnelID)
+
+		removed = true
+		if !isWebProtocol(string(cfg.Protocol)) {
+			closedPorts = append(closedPorts, cfg.DeclaredPort)
+		}
+	}
+	return closedPorts, removed
+}
+
+// isAppTunnel reports whether a tunnel read back from the frpc config belongs to
+// this install of an app. An empty stage is PROD. A proxy whose name is not the
+// label of an app's port has no app name and belongs to none.
+func isAppTunnel(cfg tunnel.TunnelConfig, appName string, stage common.Stage) bool {
+	if cfg.AppName == "" || !strings.EqualFold(cfg.AppName, appName) {
+		return false
+	}
+	return (cfg.Stage == common.DEV) == (stage == common.DEV)
+}
+
 // RemoveAppTunnels tears down every tunnel belonging to one install of an app
 // (its PROD install, or its development run) — memory, config file and frpc
 // alike. Called on uninstall: without it the app's proxies survived removal,
@@ -842,8 +1007,11 @@ func (am *AppManager) tunnelInConfigFile(tunnelID string) bool {
 // while it runs. The other stage's tunnels of the same app are left alone.
 // File-driven (GetTunnelConfig) so proxies left over from a previous agent
 // run are removed too.
+//
+// Also while the device cannot tunnel: the config is local, and no stored state
+// would lead to the tunnels of an app that is gone once the server is back.
 func (am *AppManager) RemoveAppTunnels(appName string, stage common.Stage) {
-	if am == nil || am.tunnelManager == nil || !am.tunnelManager.TunnelCapable() {
+	if am == nil || am.tunnelManager == nil {
 		return
 	}
 	configs, err := am.tunnelManager.GetTunnelConfig()
@@ -852,14 +1020,7 @@ func (am *AppManager) RemoveAppTunnels(appName string, stage common.Stage) {
 		return
 	}
 	for _, cfg := range configs {
-		if !strings.EqualFold(cfg.AppName, appName) {
-			continue
-		}
-		cfgStage := cfg.Stage
-		if cfgStage == "" {
-			cfgStage = common.PROD
-		}
-		if cfgStage != stage {
+		if !isAppTunnel(cfg, appName, stage) {
 			continue
 		}
 		if err := am.tunnelManager.RemoveTunnel(cfg); err != nil {
@@ -1299,9 +1460,15 @@ func (am *AppManager) CleanupOrphanedAppsFromDatabase(remotePayloads []common.Tr
 
 	// Create a map of apps that should exist (from backend)
 	expectedApps := make(map[string]bool)
+	// Tunnels go by the app's name, not its key (isAppTunnel).
+	expectedNames := make(map[string]bool)
+	nameKey := func(name string, stage common.Stage) string {
+		return fmt.Sprintf("%s_%s", stage, strings.ToLower(name))
+	}
 	for _, payload := range remotePayloads {
 		key := fmt.Sprintf("%d_%s", payload.AppKey, payload.Stage)
 		expectedApps[key] = true
+		expectedNames[nameKey(payload.AppName, payload.Stage)] = true
 	}
 
 	// Get all apps from local database
@@ -1371,6 +1538,16 @@ func (am *AppManager) CleanupOrphanedAppsFromDatabase(remotePayloads []common.Tr
 			err = am.AppStore.DeleteRequestedState(app.AppKey, app.Stage)
 			if err != nil {
 				log.Error().Stack().Err(err).Msg("Failed to delete requested state from database")
+			}
+
+			// After the rows, so that a port sync still running for the app
+			// adds none again, and before the host ports: another app could
+			// get one while a tunnel still leads to it. A listed app of the
+			// same name has the same tunnels, so they stay, and with them the
+			// host ports they may lead to: held until the agent restarts.
+			if !expectedNames[nameKey(app.AppName, app.Stage)] {
+				am.RemoveAppTunnels(app.AppName, app.Stage)
+				am.hostPorts.ReleaseApp(app.Stage, app.AppKey)
 			}
 
 			log.Info().

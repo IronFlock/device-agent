@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reagent/common"
 	"reagent/config"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog/log"
@@ -87,12 +88,17 @@ func writeEnvValue(envDir string, name string, value string) error {
 // the remote port of the tunnel standing right now (0: none). Its {NAME}.txt
 // is removed when there is none, so an SDK never announces the address of a
 // tunnel that is gone or not yet up.
+//
+// An http(s) rule announces no remote port: its tunnel is reached by its label,
+// and a number on it is left over from the time the port was declared tcp or udp.
+// Its {NAME}.txt is left over as well, and goes unless a tcp/udp rule has the
+// same name: the pass that saw the kind change may have run in an earlier agent.
 func refreshRemotePortEnvFiles(cfg *config.Config, stage common.Stage, appName string, rules []common.PortForwardRule) {
 	envDir := appEnvFilesHostDir(cfg, stage, appName)
 
 	relevant := false
 	for _, rule := range rules {
-		if rule.RemotePort > 0 || rule.CloudRemotePort > 0 {
+		if announcedRemotePort(rule) > 0 || rule.CloudRemotePort > 0 {
 			relevant = true
 			break
 		}
@@ -109,15 +115,25 @@ func refreshRemotePortEnvFiles(cfg *config.Config, stage common.Stage, appName s
 		return
 	}
 
+	rawNames := make(map[string]struct{})
 	for _, rule := range rules {
-		names := []string{fmt.Sprintf("REMOTE_PORT_FOR_%d", rule.Port)}
-		if rule.RemotePortEnvironment != "" {
-			names = append(names, rule.RemotePortEnvironment)
+		if !isWebProtocol(rule.Protocol) {
+			for _, name := range remotePortEnvNames(rule) {
+				rawNames[name] = struct{}{}
+			}
 		}
+	}
 
-		for _, name := range names {
-			if rule.RemotePort > 0 {
-				writeEnvFile(envDir, name, fmt.Sprintf("%d", rule.RemotePort))
+	for _, rule := range rules {
+		remotePort := announcedRemotePort(rule)
+		for _, name := range remotePortEnvNames(rule) {
+			_, raw := rawNames[name]
+			if remotePort > 0 {
+				writeEnvFile(envDir, name, fmt.Sprintf("%d", remotePort))
+			} else if isWebProtocol(rule.Protocol) {
+				if !raw {
+					removeEnvFile(envDir, name)
+				}
 			} else if stage == common.DEV {
 				removeEnvFile(envDir, name)
 			}
@@ -129,6 +145,61 @@ func refreshRemotePortEnvFiles(cfg *config.Config, stage common.Stage, appName s
 				removeEnvFile(envDir, cloudName)
 			}
 		}
+	}
+}
+
+// remotePortEnvNames lists the names a port rule's remote port is announced
+// under: the canonical one, and the rule's own when it declares one.
+func remotePortEnvNames(rule common.PortForwardRule) []string {
+	names := []string{fmt.Sprintf("REMOTE_PORT_FOR_%d", rule.Port)}
+	if rule.RemotePortEnvironment != "" {
+		names = append(names, rule.RemotePortEnvironment)
+	}
+	return names
+}
+
+// announcedRemotePort is the remote port of a tcp/udp rule, 0 for an http(s) one.
+func announcedRemotePort(rule common.PortForwardRule) uint64 {
+	if isWebProtocol(rule.Protocol) {
+		return 0
+	}
+	return rule.RemotePort
+}
+
+// removeClosedRemotePortEnvFiles removes the files that announce the remote
+// ports of tcp/udp tunnels just removed because no rule names them any longer
+// (closedPorts, the declared ports). refreshRemotePortEnvFiles cannot: it goes
+// by the rules, and keeps the file of a PROD rule without a remote port. A name
+// that a rule still announces a remote port under stays. The own name
+// (remote_port_environment) of a rule that is gone altogether is not known here.
+func removeClosedRemotePortEnvFiles(cfg *config.Config, stage common.Stage, appName string, closedPorts []uint64, rules []common.PortForwardRule) {
+	if len(closedPorts) == 0 {
+		return
+	}
+
+	closed := make(map[string]struct{})
+	for _, port := range closedPorts {
+		closed[fmt.Sprintf("REMOTE_PORT_FOR_%d", port)] = struct{}{}
+	}
+	for _, rule := range rules {
+		if slices.Contains(closedPorts, rule.Port) {
+			for _, name := range remotePortEnvNames(rule) {
+				closed[name] = struct{}{}
+			}
+		}
+	}
+	for _, rule := range rules {
+		if announcedRemotePort(rule) > 0 {
+			for _, name := range remotePortEnvNames(rule) {
+				delete(closed, name)
+			}
+		}
+	}
+
+	envDir := appEnvFilesHostDir(cfg, stage, appName)
+	for name := range closed {
+		removeEnvFile(envDir, name)
+		removeEnvFile(envDir, name+"_CLOUD")
 	}
 }
 

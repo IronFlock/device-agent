@@ -14,12 +14,12 @@ import (
 	"reagent/messenger"
 	"reagent/messenger/topics"
 	"reagent/testutil/fakes"
+	"reagent/testutil/testlog"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -1136,13 +1136,9 @@ func TestReserveRemotePortPayloadAndErrors(t *testing.T) {
 
 // The backend gets the ports as they are; the log says for which app, and how many.
 func TestSaveRemotePortsLogsNoPayload(t *testing.T) {
-	prevLogger, prevLevel := log.Logger, zerolog.GlobalLevel()
-	t.Cleanup(func() {
-		log.Logger = prevLogger
-		zerolog.SetGlobalLevel(prevLevel)
-	})
-	var out strings.Builder
-	log.Logger = zerolog.New(&out)
+	prevLevel := zerolog.GlobalLevel()
+	t.Cleanup(func() { zerolog.SetGlobalLevel(prevLevel) })
+	logged := testlog.Capture(t)
 	zerolog.SetGlobalLevel(zerolog.DebugLevel)
 
 	msg := fakes.NewMessenger()
@@ -1157,7 +1153,7 @@ func TestSaveRemotePortsLogsNoPayload(t *testing.T) {
 
 	require.Len(t, msg.CallCalls, 1)
 	assert.Equal(t, []any{common.Dict{"app_key": uint64(7), "device_key": 77, "swarm_key": 5, "stage": common.PROD, "ports": ports}}, msg.CallCalls[0].Args)
-	assert.Contains(t, out.String(), `"app":"historian"`)
-	assert.Contains(t, out.String(), `"ports":1`)
-	assert.NotContains(t, out.String(), "made-up")
+	assert.Contains(t, logged(), `"app":"historian"`)
+	assert.Contains(t, logged(), `"ports":1`)
+	assert.NotContains(t, logged(), "made-up")
 }

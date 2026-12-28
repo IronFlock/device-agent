@@ -380,6 +380,46 @@ func TestFetchRequestedAppStates(t *testing.T) {
 		assert.Empty(t, payloads)
 	})
 
+	t.Run("an answer that does not say which apps are on the list is an error", func(t *testing.T) {
+		entry := func(changed map[string]interface{}) map[string]interface{} {
+			row := map[string]interface{}{"app_key": 1, "app_name": "alpha", "stage": "PROD", "current_state": "RUNNING", "target_state": "RUNNING"}
+			for field, value := range changed {
+				if value == nil {
+					delete(row, field)
+					continue
+				}
+				row[field] = value
+			}
+			return row
+		}
+		for name, arguments := range map[string][]interface{}{
+			"no argument":            {},
+			"null":                   {nil},
+			"an object":              {entry(nil)},
+			"a text":                 {"[]"},
+			"a null entry":           {[]interface{}{entry(nil), nil}},
+			"a number as entry":      {[]interface{}{entry(nil), 5}},
+			"a key of another type":  {[]interface{}{entry(nil), entry(map[string]interface{}{"app_key": "2"})}},
+			"a negative key":         {[]interface{}{entry(map[string]interface{}{"app_key": -1})}},
+			"key 0":                  {[]interface{}{entry(map[string]interface{}{"app_key": 0})}},
+			"no key":                 {[]interface{}{entry(map[string]interface{}{"app_key": nil})}},
+			"no stage":               {[]interface{}{entry(map[string]interface{}{"stage": nil})}},
+			"an unknown stage":       {[]interface{}{entry(map[string]interface{}{"stage": "prod"})}},
+			"a stage of wrong type":  {[]interface{}{entry(map[string]interface{}{"stage": 1})}},
+			"no name":                {[]interface{}{entry(map[string]interface{}{"app_name": nil})}},
+			"a second type mismatch": {[]interface{}{entry(map[string]interface{}{"description": 7}), entry(map[string]interface{}{"app_key": "2"})}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				st, msg := newTestStore(t)
+				msg.SetCallResponse(string(topics.GetRequestedAppStates), messenger.Result{Arguments: arguments}, nil)
+
+				payloads, err := st.FetchRequestedAppStates()
+				require.Error(t, err)
+				assert.Empty(t, payloads)
+			})
+		}
+	})
+
 	t.Run("propagates messenger call error", func(t *testing.T) {
 		st, msg := newTestStore(t)
 

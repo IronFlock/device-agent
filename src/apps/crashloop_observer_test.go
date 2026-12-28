@@ -90,6 +90,7 @@ func TestObserverReDrivesWhenNoCrashLoopOwnsTheApp(t *testing.T) {
 	require.False(t, am.hasActiveCrashLoop(82, common.PROD))
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 	fwdAllowLogs(mc)
 	// The re-driven stop reaches the container; a daemon error (not "not
@@ -122,6 +123,7 @@ func TestCompletedRetryClearsItsCrashLoop(t *testing.T) {
 	activeLoop(am, uninstall, 4)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	mt.EXPECT().GetState().Return(nil, nil).Maybe()
 	mc.EXPECT().
 		GetContainer(mock.Anything, uninstall.ContainerName.Prod).
@@ -157,6 +159,7 @@ func TestCrashLoopWakeReArmsWhenTheRetryCannotStart(t *testing.T) {
 	task := activeLoop(am, run, 2)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	msg.SetCallError(string(topics.GetRegistryToken), errors.New("offline"))
 
 	// No container expectations: the attempt must not get as far as a pull.
@@ -184,6 +187,7 @@ func TestAFreshRequestThatCannotStartIsHandedToACrashLoop(t *testing.T) {
 	crashSeedTeardownRow(t, am, app, run)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	msg.SetCallError(string(topics.GetRegistryToken), errors.New("wamp.error.no_such_procedure"))
 
 	require.Error(t, am.RequestAppState(run))
@@ -204,6 +208,7 @@ func TestARetryThatCannotStartDoesNotArmASecondTime(t *testing.T) {
 	task := activeLoop(am, run, 2)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	msg.SetCallError(string(topics.GetRegistryToken), errors.New("offline"))
 
 	retry := run
@@ -225,6 +230,7 @@ func TestADevRequestThatCannotStartIsNotRetried(t *testing.T) {
 	crashSeedTeardownRow(t, am, app, run)
 
 	mt.EXPECT().TunnelCapable().Return(false).Maybe()
+	mt.EXPECT().GetTunnelConfig().Return(nil, nil).Maybe()
 	msg.SetCallError(string(topics.GetRegistryToken), errors.New("offline"))
 
 	_ = am.RequestAppState(run)

@@ -3,6 +3,7 @@ package persistence
 import (
 	"path/filepath"
 	"reagent/common"
+	"reagent/errdefs"
 	"reagent/testutil/builders"
 	"testing"
 
@@ -219,6 +220,52 @@ func TestUpsertAndGetRequestedState(t *testing.T) {
 	assert.Equal(t, "3", got.DockerCompose["version"])
 }
 
+// The closing write of an update changes everything but the port rules: those
+// stored may be newer than the ones the update began with. Null says nothing
+// about the ports, so where no list is stored the given one is taken; an empty
+// list is a list and stays.
+func TestUpsertUpdatedRequestedStateKeepsPorts(t *testing.T) {
+	given := []any{map[string]any{"port": float64(8080), "active": true}}
+	newer := []any{map[string]any{"port": float64(8080), "active": false}}
+
+	for name, tc := range map[string]struct {
+		stored []any
+		noRow  bool
+		want   []any
+	}{
+		"stored list":       {stored: newer, want: newer},
+		"stored empty list": {stored: []any{}, want: []any{}},
+		"no list stored":    {stored: nil, want: given},
+		"no row":            {noRow: true, want: given},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newTestDB(t)
+			payload := newRequestedPayload(t, "ports-app", 510, common.PROD)
+			payload.PresentVersion = "1.0.0"
+			if !tc.noRow {
+				payload.Ports = tc.stored
+				require.NoError(t, db.UpsertRequestedStateChange(payload))
+			}
+
+			payload.Ports = given
+			payload.PresentVersion = "2.0.0"
+			require.NoError(t, db.UpsertUpdatedRequestedState(payload))
+
+			got, err := db.GetRequestedState(510, common.PROD)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Ports)
+			assert.Equal(t, "2.0.0", got.PresentVersion)
+
+			// A push replaces the list in every case.
+			payload.Ports = nil
+			require.NoError(t, db.UpsertRequestedStateChange(payload))
+			got, err = db.GetRequestedState(510, common.PROD)
+			require.NoError(t, err)
+			assert.Nil(t, got.Ports)
+		})
+	}
+}
+
 func TestUpsertRequestedStateDeviceOwnerAccountKey(t *testing.T) {
 	db := newTestDB(t)
 
@@ -400,4 +447,53 @@ func TestClearAllLogHistory(t *testing.T) {
 	got, err := db.GetAppLogHistory("clear-app", 900, common.PROD)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+// A change of an app's state writes the columns of the state. Anything else of
+// the row can be stored anew at that moment (a pushed list of ports), so it is
+// neither read nor written back.
+func TestUpsertAppStateWritesOnlyTheState(t *testing.T) {
+	db := newTestDB(t)
+	ports := []any{map[string]any{"port": float64(8080), "active": false}}
+
+	app := builders.BuildApp("state-app", common.PRESENT, common.PROD)
+	app.AppKey = 530
+	_, err := db.UpsertAppState(app, common.PRESENT)
+	require.NoError(t, err)
+
+	payload := newRequestedPayload(t, "state-app", 530, common.PROD)
+	payload.Ports = ports
+	payload.EnvironmentVariables = map[string]any{"A": "1"}
+	require.NoError(t, db.UpsertRequestedStateChange(payload))
+
+	_, err = db.db.Exec(`CREATE TRIGGER no_other_column BEFORE UPDATE OF ports, environment_variables, docker_compose, newest_version ON RequestedAppStates
+BEGIN SELECT RAISE(ABORT, 'a column that is not the state was written'); END`)
+	require.NoError(t, err)
+
+	app.RequestedState = common.PRESENT
+	app.Version = "2.0.0"
+	app.ReleaseKey = 9
+	_, err = db.UpsertAppState(app, common.RUNNING)
+	require.NoError(t, err)
+
+	got, err := db.GetRequestedState(530, common.PROD)
+	require.NoError(t, err)
+	assert.Equal(t, common.RUNNING, got.CurrentState)
+	assert.Equal(t, common.PRESENT, got.RequestedState)
+	assert.Equal(t, "2.0.0", got.PresentVersion)
+	assert.Equal(t, uint64(9), got.ReleaseKey)
+	assert.Equal(t, ports, got.Ports)
+	assert.Equal(t, map[string]any{"A": "1"}, got.EnvironmentVariables)
+}
+
+// No row is errdefs.ErrNotFound; a read that failed is not.
+func TestGetRequestedStateNoRowOrNoRead(t *testing.T) {
+	db := newTestDB(t)
+	_, err := db.GetRequestedState(540, common.PROD)
+	require.ErrorIs(t, err, errdefs.ErrNotFound)
+
+	require.NoError(t, db.Close())
+	_, err = db.GetRequestedState(540, common.PROD)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errdefs.ErrNotFound)
 }

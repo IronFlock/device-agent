@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"reagent/common"
 	"reagent/config"
+	"reagent/errdefs"
 	"reagent/messenger"
 	"reagent/safe"
 	"reagent/system"
@@ -118,6 +120,7 @@ func (ast *AppStateDatabase) UpsertAppState(app *common.App, newState common.App
 
 	rows, err := selectStatement.Query(app.AppKey, app.Stage)
 	if err != nil {
+		app.StateLock.Unlock()
 		return "", err
 	}
 	hasResult := rows.Next() // only get first result since there should only be one
@@ -203,22 +206,19 @@ func (ast *AppStateDatabase) UpsertAppState(app *common.App, newState common.App
 	}
 
 	// Update RequestedAppState
-	requestedState, err := ast.GetRequestedState(app.AppKey, app.Stage)
-	if err == nil {
-		// if true: when it reconnects, it can try to let the database know it is now a different version as the remote database
-		// note: this is only neccessary because we do not force users to update to the latest version
-		// The database will then check if this version is actually the latest version, if not it will request another update
-		requestedState.CurrentState = newState
-		requestedState.RequestedState = app.RequestedState
-		requestedState.PresentVersion = app.Version
-		requestedState.ReleaseKey = app.ReleaseKey
-
-		err = ast.UpsertRequestedStateChange(requestedState)
-		if err != nil {
-			app.StateLock.Unlock()
-			return "", err
-		}
-	} else {
+	// if true: when it reconnects, it can try to let the database know it is now a different version as the remote database
+	// note: this is only neccessary because we do not force users to update to the latest version
+	// The database will then check if this version is actually the latest version, if not it will request another update
+	//
+	// Only these columns: a list of ports (or anything else) that the platform
+	// sends at this moment is stored without the StateLock, and writing the
+	// whole row back as it was read before would undo it.
+	result, err := ast.db.Exec(QueryUpdateRequestedAppStateCurrentStateByAppKeyAndStage, newState, app.Version, app.ReleaseKey, app.RequestedState, app.AppKey, app.Stage)
+	if err != nil {
+		app.StateLock.Unlock()
+		return "", err
+	}
+	if updated, err := result.RowsAffected(); err == nil && updated == 0 {
 		log.Debug().Msgf("Requested app state for %d (%s) was not found\n", app.AppKey, app.Stage)
 	}
 
@@ -479,12 +479,13 @@ func (ast *AppStateDatabase) GetRequestedState(aKey uint64, aStage common.Stage)
 
 	hasResult := rows.Next() // only get first result
 	if !hasResult {
-		err := rows.Close()
+		// No row, or a read that failed: only the first is ErrNotFound.
+		err := errors.Join(rows.Err(), rows.Close())
 		if err != nil {
 			return common.TransitionPayload{}, err
 		}
 
-		return common.TransitionPayload{}, fmt.Errorf("no requested state found for app_key: %d with stage: %s", aKey, aStage)
+		return common.TransitionPayload{}, fmt.Errorf("no requested state found for app_key: %d with stage: %s: %w", aKey, aStage, errdefs.ErrNotFound)
 	}
 
 	var appName string
@@ -660,7 +661,18 @@ func (ast *AppStateDatabase) BulkUpsertRequestedStateChanges(payloads []common.T
 }
 
 func (ast *AppStateDatabase) UpsertRequestedStateChange(payload common.TransitionPayload) error {
-	upsertStatement, err := ast.db.Prepare(QueryUpsertRequestedStateEntry) // Prepare statement.
+	return ast.upsertRequestedState(QueryUpsertRequestedStateEntry, payload)
+}
+
+// UpsertUpdatedRequestedState writes the requested state of an app whose update
+// has completed. The port rules stay the ones stored, see
+// QueryUpsertUpdatedRequestedStateEntry.
+func (ast *AppStateDatabase) UpsertUpdatedRequestedState(payload common.TransitionPayload) error {
+	return ast.upsertRequestedState(QueryUpsertUpdatedRequestedStateEntry, payload)
+}
+
+func (ast *AppStateDatabase) upsertRequestedState(query string, payload common.TransitionPayload) error {
+	upsertStatement, err := ast.db.Prepare(query) // Prepare statement.
 	if err != nil {
 		return err
 	}
