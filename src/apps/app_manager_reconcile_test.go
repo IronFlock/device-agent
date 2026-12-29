@@ -1,9 +1,12 @@
 package apps
 
 import (
+	"errors"
 	"testing"
 
 	"reagent/common"
+	"reagent/persistence"
+	"reagent/store"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -221,6 +224,27 @@ func TestUpdateCurrentAppState(t *testing.T) {
 	})
 }
 
+// failingApps is a database that cannot read one app and cannot write the
+// requested state of another.
+type failingApps struct {
+	persistence.Database
+	unreadable, unwritable uint64
+}
+
+func (db *failingApps) GetAppState(appKey uint64, stage common.Stage) (*common.App, error) {
+	if appKey == db.unreadable {
+		return nil, errors.New("disk error")
+	}
+	return db.Database.GetAppState(appKey, stage)
+}
+
+func (db *failingApps) UpsertRequestedStateChange(payload common.TransitionPayload) error {
+	if payload.AppKey == db.unwritable {
+		return errors.New("disk full")
+	}
+	return db.Database.UpsertRequestedStateChange(payload)
+}
+
 func TestUpdateLocalRequestedAppStatesWithRemote(t *testing.T) {
 	t.Run("creates prod apps from the remote payloads and ignores dev", func(t *testing.T) {
 		am, _, _, st, _, _ := amHarness(t)
@@ -286,6 +310,59 @@ func TestUpdateLocalRequestedAppStatesWithRemote(t *testing.T) {
 		running.StateLock.Lock()
 		assert.Equal(t, common.RUNNING, running.RequestedState)
 		running.StateLock.Unlock()
+	})
+
+	t.Run("goes on after an app that cannot be stored", func(t *testing.T) {
+		am, _, _, st, _, _ := amHarness(t)
+
+		// The database refuses an unknown state.
+		first := amPayload(35, "refused", common.RUNNING, common.PROD)
+		first.CurrentState = "UNKNOWN"
+		last := amPayload(38, "refused-too", common.RUNNING, common.PROD)
+		last.CurrentState = "UNKNOWN"
+
+		err := am.UpdateLocalRequestedAppStatesWithRemote([]common.TransitionPayload{
+			first,
+			amPayload(36, "second", common.RUNNING, common.PROD),
+			amPayload(37, "third", common.RUNNING, common.PROD),
+			last,
+		})
+		require.ErrorContains(t, err, "refused (PROD)")
+		require.ErrorContains(t, err, "refused-too (PROD)")
+
+		stored, err := st.GetAllApps()
+		require.NoError(t, err)
+		require.Len(t, stored, 2)
+		for _, key := range []uint64{36, 37} {
+			_, err := st.GetRequestedState(key, common.PROD)
+			assert.NoError(t, err)
+		}
+	})
+
+	t.Run("goes on after a DEV app that fails", func(t *testing.T) {
+		am, _, _, _, msg, _ := amHarness(t)
+		db := &failingApps{Database: amNewDB(t), unreadable: 40, unwritable: 41}
+		st := store.NewAppStore(db, msg)
+		am.AppStore = &st
+
+		// The cloud holds a stop for a DEV app that still runs.
+		running, err := st.AddApp(amPayload(41, "stop-fails", common.RUNNING, common.DEV))
+		require.NoError(t, err)
+		running.StateLock.Lock()
+		running.CurrentState = common.RUNNING
+		running.StateLock.Unlock()
+
+		err = am.UpdateLocalRequestedAppStatesWithRemote([]common.TransitionPayload{
+			amPayload(40, "unreadable", common.RUNNING, common.DEV),
+			amPayload(41, "stop-fails", common.PRESENT, common.DEV),
+			amPayload(42, "later", common.RUNNING, common.PROD),
+		})
+		require.ErrorContains(t, err, "unreadable (DEV)")
+		require.ErrorContains(t, err, "stop-fails (DEV)")
+
+		later, err := st.GetApp(42, common.PROD)
+		require.NoError(t, err)
+		assert.NotNil(t, later)
 	})
 
 	t.Run("empty remote list is a clean no-op", func(t *testing.T) {

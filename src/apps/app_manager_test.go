@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -71,6 +72,7 @@ func amNewDB(t *testing.T) persistence.Database {
 	db, err := persistence.NewSQLiteDb(cfg)
 	require.NoError(t, err)
 	require.NoError(t, db.Init())
+	require.NoError(t, db.MarkSynced()) // as on a device that has connected before
 
 	t.Cleanup(func() { _ = db.Close() })
 	return db
@@ -258,7 +260,7 @@ func TestCleanupOrphanedContainers(t *testing.T) {
 	t.Run("swallows a remove failure and keeps going", func(t *testing.T) {
 		am, mc, _, _, _, _ := amHarness(t)
 
-		orphanName := "/" + common.BuildContainerName(common.DEV, 7, "orphan")
+		orphanName := "/" + common.BuildContainerName(common.PROD, 7, "orphan")
 		mc.EXPECT().
 			GetContainers(mock.Anything).
 			Return([]container.Summary{
@@ -277,11 +279,17 @@ func TestCleanupOrphanedContainers(t *testing.T) {
 	})
 
 	t.Run("keeps every container while a fresh database is unsynced", func(t *testing.T) {
-		am, mc, _, _, _, _ := amHarness(t)
+		am, mc, _, _, msg, cfg := amHarness(t)
+		cfg.CommandLineArguments.DatabaseFileName = filepath.Join(t.TempDir(), "fresh.db")
+		db, err := persistence.NewSQLiteDb(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, db.Init())
+		fresh := store.NewAppStore(db, msg)
+		am.AppStore = &fresh
 
 		// A database this start created: no Docker call at all, so no
 		// container can be removed (the strict mock fails on any call).
-		am.MarkDatabaseUnsynced()
 		require.NoError(t, am.CleanupOrphanedContainers())
 
 		// After the backend sync, cleanup works again.
@@ -296,6 +304,57 @@ func TestCleanupOrphanedContainers(t *testing.T) {
 			Return(nil).
 			Once()
 		require.NoError(t, am.CleanupOrphanedContainers())
+	})
+
+	t.Run("never touches a container of someone else", func(t *testing.T) {
+		am, mc, _, _, _, _ := amHarness(t)
+
+		// All of these look alike, but only dev, prod and pub are the agent's.
+		var containers []container.Summary
+		for _, name := range []string{"foo_1_bar", "prod_1_bar", "dev_1_bar", "pub_1_bar"} {
+			containers = append(containers, container.Summary{ID: name + "-id", Names: []string{"/" + name}})
+		}
+		mc.EXPECT().GetContainers(mock.Anything).Return(containers, nil).Times(2)
+		var removed []string
+		mc.EXPECT().RemoveContainerByID(mock.Anything, mock.Anything, mock.Anything).
+			Run(func(_ context.Context, id string, _ map[string]any) { removed = append(removed, id) }).Return(nil)
+
+		require.NoError(t, am.CleanupOrphanedContainers())
+		assert.Equal(t, []string{"prod_1_bar-id", "pub_1_bar-id"}, removed, "a DEV container waits for the list")
+
+		removed = nil
+		require.NoError(t, am.CleanupOrphanedAppsFromDatabase(nil)) // an empty list
+		require.NoError(t, am.CleanupOrphanedContainers())
+		assert.Equal(t, []string{"prod_1_bar-id", "dev_1_bar-id", "pub_1_bar-id"}, removed)
+	})
+
+	t.Run("never touches a compose project of someone else that looks alike", func(t *testing.T) {
+		am, mc, _, _, _, _ := amHarness(t)
+
+		var containers []container.Summary
+		for _, project := range []string{"foo_1_bar_compose", "prod_1_bar_compose", "dev_1_bar_compose", "pub_1_bar_compose"} {
+			containers = append(containers, container.Summary{
+				ID: project + "-id", Names: []string{"/" + project + "-web-1"},
+				Labels: map[string]string{composeProjectLabel: project},
+			})
+		}
+		mc.EXPECT().GetContainers(mock.Anything).Return(containers, nil).Times(3)
+		var removed []string
+		mc.EXPECT().RemoveContainerByID(mock.Anything, mock.Anything, mock.Anything).
+			Run(func(_ context.Context, id string, _ map[string]any) { removed = append(removed, id) }).Return(nil)
+
+		require.NoError(t, am.CleanupOrphanedContainers())
+		assert.Equal(t, []string{"prod_1_bar_compose-id", "pub_1_bar_compose-id"}, removed, "a DEV project waits for the list")
+
+		removed = nil
+		require.NoError(t, am.CleanupOrphanedAppsFromDatabase([]common.TransitionPayload{amPayload(1, "bar", common.RUNNING, common.DEV)}))
+		require.NoError(t, am.CleanupOrphanedContainers())
+		assert.Equal(t, []string{"prod_1_bar_compose-id", "pub_1_bar_compose-id"}, removed, "the list names the DEV app")
+
+		removed = nil
+		require.NoError(t, am.CleanupOrphanedAppsFromDatabase(nil)) // an empty list
+		require.NoError(t, am.CleanupOrphanedContainers())
+		assert.Equal(t, []string{"prod_1_bar_compose-id", "dev_1_bar_compose-id", "pub_1_bar_compose-id"}, removed)
 	})
 
 	t.Run("no containers is a clean no-op", func(t *testing.T) {

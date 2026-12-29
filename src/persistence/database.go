@@ -15,6 +15,7 @@ import (
 	"reagent/system"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -25,6 +26,7 @@ type AppStateDatabase struct {
 	db          *sql.DB
 	config      *config.Config
 	updateQueue chan func()
+	unsynced    atomic.Bool // see Unsynced
 }
 
 const (
@@ -74,7 +76,81 @@ func (sqlite *AppStateDatabase) QueueTask(task func()) {
 	})
 }
 
+// The mark is SQLite's user_version, a number in the header of the database
+// file. A database from before the mark existed has 0 there (see
+// loadUnsynced). An agent that does not know the mark ignores it.
+const (
+	unsyncedVersion = 1
+	syncedVersion   = 2
+)
+
+// queryHasAppRows tells whether the database ever held an app.
+const queryHasAppRows = `SELECT EXISTS (SELECT 1 FROM AppStates)
+	OR EXISTS (SELECT 1 FROM RequestedAppStates)
+	OR EXISTS (SELECT 1 FROM AppStateHistory)`
+
+// loadUnsynced reads the mark, and sets it in a database without tables. It
+// runs before the tables are created: a crash in between leaves a database
+// without tables, which gets the mark at the next start.
+//
+// A database without a mark is synced when it holds an app. Without any app, it
+// may never have been synced: it gets the mark too, and the next list, even an
+// empty one, ends it.
+func (sqlite *AppStateDatabase) loadUnsynced() error {
+	// Until the database says otherwise: a kept container does less harm than
+	// a removed one.
+	sqlite.unsynced.Store(true)
+
+	var tables, version int
+	var hasAppRows bool
+	if err := sqlite.db.QueryRow("SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
+		return err
+	}
+	if tables == 0 {
+		return sqlite.setUserVersion(unsyncedVersion)
+	}
+	if err := sqlite.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == 0 {
+		if err := sqlite.db.QueryRow(queryHasAppRows).Scan(&hasAppRows); err != nil {
+			return err
+		}
+		if !hasAppRows {
+			return sqlite.setUserVersion(unsyncedVersion)
+		}
+	}
+	sqlite.unsynced.Store(version == unsyncedVersion)
+	return nil
+}
+
+func (sqlite *AppStateDatabase) setUserVersion(version int) error {
+	_, err := sqlite.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)) // takes no parameters
+	return err
+}
+
+func (sqlite *AppStateDatabase) Unsynced() bool {
+	return sqlite.unsynced.Load()
+}
+
+func (sqlite *AppStateDatabase) MarkSynced() error {
+	if !sqlite.unsynced.Load() {
+		return nil
+	}
+	if err := sqlite.setUserVersion(syncedVersion); err != nil {
+		return err
+	}
+	sqlite.unsynced.Store(false)
+	return nil
+}
+
 func (sqlite *AppStateDatabase) Init() error {
+	// Not fatal: the agent must start and connect without it.
+	markErr := sqlite.loadUnsynced()
+	if markErr != nil {
+		log.Warn().Err(markErr).Msg("Failed to read or set the mark of an unsynced database; trying to set it once the tables exist")
+	}
+
 	scriptFiles, err := fs.ReadDir(scriptFiles, scriptsDir)
 	if err != nil {
 		return err
@@ -98,6 +174,13 @@ func (sqlite *AppStateDatabase) Init() error {
 			}
 		}
 
+	}
+
+	// Without the mark, the next start would count the new tables as synced.
+	if markErr != nil {
+		if err := sqlite.setUserVersion(unsyncedVersion); err != nil {
+			log.Error().Err(err).Msg("Failed to mark the database as unsynced; orphaned containers are kept until the next sync with the backend, but a restart before it may remove them")
+		}
 	}
 
 	safe.Go(func() {

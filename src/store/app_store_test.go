@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -92,6 +93,90 @@ func TestAddApp(t *testing.T) {
 		require.NotNil(t, fromDB)
 		assert.Equal(t, common.REMOVED, fromDB.CurrentState)
 	})
+
+	t.Run("an app that could not be stored is not known", func(t *testing.T) {
+		st, _ := newTestStore(t)
+		db := st.database
+		st.database = &upsertHook{Database: db, before: func() error { return errors.New("disk full") }}
+
+		payload := builders.BuildTransitionPayload("my-app", common.RUNNING, common.PROD)
+		payload.AppKey = 42
+		_, err := st.AddApp(payload)
+		require.Error(t, err)
+
+		st.database = db
+		got, err := st.GetApp(42, common.PROD)
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
+
+	t.Run("an app loaded while it is added stays one app", func(t *testing.T) {
+		st, _ := newTestStore(t)
+		var loaded *common.App
+		st.database = &upsertHook{Database: st.database, after: func() {
+			var err error
+			loaded, err = st.GetApp(42, common.PROD)
+			require.NoError(t, err)
+		}}
+
+		payload := builders.BuildTransitionPayload("my-app", common.RUNNING, common.PROD)
+		payload.AppKey = 42
+		added, err := st.AddApp(payload)
+		require.NoError(t, err)
+		require.NotNil(t, loaded)
+		assert.Same(t, loaded, added)
+		assert.Len(t, st.apps, 1)
+	})
+
+	t.Run("an app added while it is loaded stays one app", func(t *testing.T) {
+		st, _ := newTestStore(t)
+		payload := builders.BuildTransitionPayload("my-app", common.RUNNING, common.PROD)
+		payload.AppKey = 42
+		var added *common.App
+		// GetApp has not found the app in memory when it reads the database.
+		st.database = &readHook{Database: st.database, before: func() {
+			var err error
+			added, err = st.AddApp(payload)
+			require.NoError(t, err)
+		}}
+
+		loaded, err := st.GetApp(42, common.PROD)
+		require.NoError(t, err)
+		require.NotNil(t, added)
+		assert.Same(t, added, loaded)
+		assert.Len(t, st.apps, 1)
+	})
+}
+
+// readHook runs code before the read of an app.
+type readHook struct {
+	persistence.Database
+	before func()
+}
+
+func (h *readHook) GetAppState(appKey uint64, stage common.Stage) (*common.App, error) {
+	h.before()
+	return h.Database.GetAppState(appKey, stage)
+}
+
+// upsertHook runs code around the insert of an app.
+type upsertHook struct {
+	persistence.Database
+	before func() error
+	after  func()
+}
+
+func (h *upsertHook) UpsertAppState(app *common.App, state common.AppState) (common.Timestamp, error) {
+	if h.before != nil {
+		if err := h.before(); err != nil {
+			return "", err
+		}
+	}
+	timestamp, err := h.Database.UpsertAppState(app, state)
+	if h.after != nil {
+		h.after()
+	}
+	return timestamp, err
 }
 
 func TestGetApp(t *testing.T) {

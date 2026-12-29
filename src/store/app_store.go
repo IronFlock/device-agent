@@ -34,6 +34,15 @@ func (am *AppStore) SetMessenger(messenger messenger.Messenger) {
 	am.Messenger = messenger
 }
 
+// DatabaseUnsynced: see persistence.Database.Unsynced.
+func (am *AppStore) DatabaseUnsynced() bool {
+	return am.database.Unsynced()
+}
+
+func (am *AppStore) MarkDatabaseSynced() error {
+	return am.database.MarkSynced()
+}
+
 func (am *AppStore) GetAllApps() ([]*common.App, error) {
 	return am.database.GetAppStates()
 }
@@ -46,12 +55,20 @@ func (am *AppStore) GetRequestedState(appKey uint64, stage common.Stage) (common
 	return am.database.GetRequestedState(appKey, stage)
 }
 
-func (am *AppStore) GetApp(appKey uint64, stage common.Stage) (*common.App, error) {
+// appInMemory returns the app if it is in memory, nil otherwise.
+func (am *AppStore) appInMemory(appKey uint64, stage common.Stage) *common.App {
 	for i := range am.apps {
 		state := am.apps[i]
 		if state.AppKey == appKey && state.Stage == stage {
-			return state, nil
+			return state
 		}
+	}
+	return nil
+}
+
+func (am *AppStore) GetApp(appKey uint64, stage common.Stage) (*common.App, error) {
+	if known := am.appInMemory(appKey, stage); known != nil {
+		return known, nil
 	}
 
 	// app was not found in memory
@@ -63,6 +80,11 @@ func (am *AppStore) GetApp(appKey uint64, stage common.Stage) (*common.App, erro
 	// app was also not found in database
 	if app == nil {
 		return nil, nil
+	}
+
+	// AddApp may have added it since the first look: see there.
+	if known := am.appInMemory(appKey, stage); known != nil {
+		return known, nil
 	}
 
 	app.TransitionLock = semaphore.NewWeighted(1)
@@ -129,8 +151,6 @@ func (am *AppStore) AddApp(payload common.TransitionPayload) (*common.App, error
 		app.StateLock.Unlock()
 	}
 
-	am.apps = append(am.apps, app)
-
 	// Insert the newly created app state data into the database
 	app.StateLock.Lock()
 	curAppState := app.CurrentState
@@ -144,6 +164,16 @@ func (am *AppStore) AddApp(payload common.TransitionPayload) (*common.App, error
 	if err != nil {
 		return nil, err
 	}
+
+	// In memory only once it is stored: the next list does not insert an app
+	// that is in memory, so its container would count as an orphan until a
+	// transition stores the app. GetApp may have loaded the new row in the
+	// meantime: take that app then, because each one has its own
+	// TransitionLock, and two would allow two transitions at once.
+	if known := am.appInMemory(app.AppKey, app.Stage); known != nil {
+		return known, nil
+	}
+	am.apps = append(am.apps, app)
 
 	return app, nil
 }

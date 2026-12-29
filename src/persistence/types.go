@@ -8,6 +8,12 @@ import (
 
 type Database interface {
 	Init() error // responsible for creating tables etc.
+	// Unsynced: no list of apps from the backend was ever stored in this
+	// database, so an app it does not know may still belong on the device.
+	Unsynced() bool
+	// MarkSynced ends Unsynced, for the next starts too. After an error the
+	// database stays unsynced.
+	MarkSynced() error
 	UpsertAppState(app *common.App, newState common.AppState) (common.Timestamp, error)
 	UpdateDeviceStatus(messenger.DeviceStatus) error
 	UpdateNetworkInterface(system.NetworkInterface) error
