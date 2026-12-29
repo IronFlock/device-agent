@@ -124,6 +124,12 @@ type WampSession struct {
 	// carries live daemon health to the UI. Nil until wired (the field is then
 	// omitted from the payload).
 	dockerAvailableFn func() bool
+	// timeZoneFn names the time zone the device's system is set to ("" when it
+	// does not tell), for the heartbeat; applyTimeZoneFn sets the system to
+	// the zone every heartbeat reply names. Injected by the agent; nil until
+	// wired.
+	timeZoneFn      func() string
+	applyTimeZoneFn func(zone string)
 
 	mu     sync.Mutex
 	ctx    context.Context
@@ -176,6 +182,15 @@ func (s *WampSession) SetTunnelCapableFunc(fn func() bool) {
 // heartbeat payload. Called once by the agent after construction.
 func (s *WampSession) SetDockerAvailableFunc(fn func() bool) {
 	s.dockerAvailableFn = fn
+}
+
+// SetTimeZoneFuncs wires the device's time zone into the heartbeat: current
+// names the zone the system is set to, apply is called with the zone the
+// platform wants, at every heartbeat. apply must not block: the heartbeat
+// waits for it. Called once by the agent after construction.
+func (s *WampSession) SetTimeZoneFuncs(current func() string, apply func(zone string)) {
+	s.timeZoneFn = current
+	s.applyTimeZoneFn = apply
 }
 
 type DeviceStatus string
@@ -1094,6 +1109,14 @@ func (s *WampSession) UpdateRemoteDeviceStatus(status DeviceStatus) error {
 		statsDict["docker_available"] = s.dockerAvailableFn()
 	}
 
+	// The time zone the system is really set to, for Studio to show beside the
+	// one it was asked to have.
+	if s.timeZoneFn != nil {
+		if zone := s.timeZoneFn(); zone != "" {
+			statsDict["time_zone"] = zone
+		}
+	}
+
 	// The file layout (package layout), for following the fleet's move to
 	// the current layout (/opt/ironflock/device-agent, the ironflock-device-agent
 	// service on Windows); layout_error says why a move was rolled back.
@@ -1154,12 +1177,22 @@ func (s *WampSession) UpdateRemoteDeviceStatus(status DeviceStatus) error {
 		if updateChanged {
 			log.Info().Msgf("agent update base handed off by backend: %s", url)
 		}
-		return studioChanged || updateChanged
+		zoneChanged := learnTimeZone(cfg, args["timeZone"])
+		if zoneChanged {
+			log.Info().Msgf("The time zone of the device was set to %s in Studio", cfg.TimeZone)
+		}
+		return studioChanged || updateChanged || zoneChanged
 	})
 	if changed {
 		if err := s.agentConfig.Persist(); err != nil {
 			log.Warn().Err(err).Msg("failed to save what the backend handed off to the .flock")
 		}
+	}
+
+	// At every heartbeat, not only when it changed: an IronFlockOS update
+	// starts a system that has the zone of its image.
+	if zone, ok := args["timeZone"].(string); ok && isTimeZoneName(zone) && s.applyTimeZoneFn != nil {
+		s.applyTimeZoneFn(zone)
 	}
 
 	return nil

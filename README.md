@@ -772,18 +772,37 @@ On Windows and macOS the guard only reports: `filesystems` and `disk_level`
 show the system drive (macOS: the data volume) and the agent's folder. There is
 no cleanup and no disk emergency there.
 
-### The device's time zone in apps
+### The device's time zone
+
+The time zone of a device is set in Studio, in the device's settings under
+**Location**. The answer to every heartbeat names it (`timeZone`). The agent saves
+it in the `.flock` (`time_zone`) and sets the system to it with
+`timedatectl set-timezone` when the system has another one
+(`src/system/timezone_set.go`).
+
+- A device whose zone nobody set in Studio keeps the zone of its system.
+- Once it is set in Studio, a zone set on the device itself is replaced with the next
+  heartbeat (30 seconds). An IronFlockOS update starts a system with the zone of its
+  image, which gets the device's zone the same way.
+- It runs in the background, so neither the start nor the connection waits for it. A
+  zone the system does not take (its zone files do not have it) is logged and tried
+  again after an hour.
+- On Windows and macOS, and without `timedatectl` (the agent's container image), the
+  system keeps its zone, and only the apps get the one from Studio.
+- The heartbeat reports the zone the system really has (`stats.time_zone`,
+  `src/system/timezone.go`): from the link `/etc/localtime`, else from
+  `/etc/timezone`. It is not there when the system does not tell its zone.
 
 Every app gets `DEVICE_TIME_ZONE` next to `DEVICE_NAME`: the IANA name of the
-device's time zone, such as `Europe/Berlin` (`src/system/timezone.go`). The agent
-reads it at every start of an app from the link `/etc/localtime`, else from
-`/etc/timezone`.
+device's time zone, such as `Europe/Berlin`. It is the zone set in Studio, else the
+one the system has, read at every start of an app.
 
 - A device nobody set up usually says `Etc/UTC`. That is the setting of the
   device, not a statement about where it stands.
-- The variable is not there when the device does not tell its zone: on Windows,
-  on a device without `/etc/timezone` whose `/etc/localtime` is missing or a copied
-  zone file, and with the agent's container image, which has no zone files.
+- The variable is not there when nobody set a zone in Studio and the system does not
+  tell its own: on Windows, on a device without `/etc/timezone` whose
+  `/etc/localtime` is missing or a copied zone file, and with the agent's container
+  image, which has no zone files.
 - A changed zone restarts no app and recreates no container. An app gets the new
   one when it is stopped and started again.
 - A Compose app gets the new zone at every start by the agent, after a reboot too:

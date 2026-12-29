@@ -885,9 +885,16 @@ func buildDefaultEnvironmentVariables(config *config.Config, payload common.Tran
 		environmentVariables = append(environmentVariables, fmt.Sprintf("DEVICE_LAN_IP=%s", lanIP))
 	}
 
-	// Computed at container start too. Left out when the device does not know
-	// its zone: an app must not take a missing name for UTC.
-	if timeZone := deviceTimeZone(); timeZone != "" {
+	// Computed at container start too. The zone set in Studio comes first: the
+	// system may not have it yet (an app started before the connection, after
+	// an IronFlockOS update), or cannot take it (Windows, the agent's container
+	// image). Left out when nobody knows the zone: an app must not take a
+	// missing name for UTC.
+	timeZone := config.WantedTimeZone()
+	if timeZone == "" {
+		timeZone = deviceTimeZone()
+	}
+	if timeZone != "" {
 		environmentVariables = append(environmentVariables, fmt.Sprintf("%s=%s", deviceTimeZoneEnv, timeZone))
 	}
 

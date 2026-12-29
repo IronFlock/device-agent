@@ -130,3 +130,20 @@ func TestDeviceTimeZoneKeepsAnAppsOwnDefault(t *testing.T) {
 	assert.Contains(t, "\n"+contents+"\n", "\nTIME_ZONE=Europe/Vienna\n")
 	assert.NotContains(t, contents, "LEVEL=info")
 }
+
+// The zone set in Studio wins over the one the system has: the system may not
+// have it yet, or cannot take it.
+func TestAppsGetTheTimeZoneSetInStudio(t *testing.T) {
+	for _, system := range []string{"Etc/UTC", ""} {
+		setDeviceTimeZone(t, system)
+		am, mc, _, _, _, cfg := amHarness(t)
+		mc.EXPECT().GetImage(mock.Anything, mock.Anything, mock.Anything).Return(containerpkg.ImageResult{ID: "sha256:local"}, nil).Maybe()
+		cfg.ReswarmConfig.TimeZone = "Europe/Berlin"
+		payload := amPayload(35, "chosenzone", common.RUNNING, common.PROD)
+		app := &common.App{AppKey: 35, AppName: "chosenzone", Stage: common.PROD, Version: "1.0.0"}
+
+		containerConfig, _, err := am.StateMachine.computeContainerConfigs(payload, app)
+		require.NoError(t, err)
+		assert.Equal(t, "Europe/Berlin", envMap(containerConfig.Env)["DEVICE_TIME_ZONE"])
+	}
+}

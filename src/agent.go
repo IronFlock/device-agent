@@ -647,6 +647,10 @@ func NewAgent(generalConfig *config.Config) (agent *Agent) {
 		_, pingErr := container.Ping(pingCtx)
 		return pingErr == nil
 	})
+	// The device's time zone: the heartbeat reports the one its system is set
+	// to, and sets it to the one chosen in Studio.
+	timeZoneSetter := system.NewTimeZoneSetter()
+	mainSession.SetTimeZoneFuncs(system.TimeZone, timeZoneSetter.Want)
 	// On daemon-availability transitions (event stream lost / daemon back) the
 	// recovery supervisor pokes an immediate status push so the badge flips
 	// right away instead of on the next heartbeat.
