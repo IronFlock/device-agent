@@ -67,6 +67,10 @@ type ReswarmConfig struct {
 	// belongs to (ironflock.com, or its appliance), which apps get as
 	// STUDIO_URL. The backend names it in every heartbeat reply.
 	ReswarmBaseURL string `json:"studio_url,omitempty"`
+	// TimeZone is the time zone the device is set to in Studio, an IANA name;
+	// every heartbeat reply names it. Saved, so that apps the agent starts
+	// before it is connected get it. Empty: nobody set one.
+	TimeZone string `json:"time_zone,omitempty"`
 	// InstanceKey is the cloud-assigned key of the appliance the device
 	// belongs to, which apps get as INSTANCE_KEY; 0 on a cloud device. An
 	// appliance's backend names it in every app-state push.
@@ -292,6 +296,14 @@ func (c *Config) Platform() (studioURL string, instanceKey uint64) {
 	learnedMu.Lock()
 	defer learnedMu.Unlock()
 	return c.ReswarmConfig.ReswarmBaseURL, c.ReswarmConfig.InstanceKey
+}
+
+// WantedTimeZone returns the time zone the device is set to in Studio, "" when
+// nobody set one.
+func (c *Config) WantedTimeZone() string {
+	learnedMu.Lock()
+	defer learnedMu.Unlock()
+	return c.ReswarmConfig.TimeZone
 }
 
 func writeFlock(path string, data []byte) error {
