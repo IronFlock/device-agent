@@ -353,7 +353,7 @@ func ParseContainerName(containerName string) (Stage, uint64, string, error) {
 	} else if containerSplit[0] == "pub" {
 		stage = DEV
 	} else {
-		stage = ""
+		return "", 0, "", errors.New("invalid container name")
 	}
 
 	parsedAppKey, err := strconv.ParseUint(containerSplit[1], 10, 64)
@@ -400,7 +400,7 @@ func ParseComposeContainerName(containerName string) (Stage, uint64, string, err
 	} else if containerSplit[0] == "pub" {
 		stage = DEV
 	} else {
-		stage = ""
+		return "", 0, "", errors.New("invalid compose container name")
 	}
 
 	parsedAppKey, err := strconv.ParseUint(containerSplit[1], 10, 64)

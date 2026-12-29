@@ -59,20 +59,21 @@ type AppManager struct {
 	// container (see noteLabelTooLong). Guarded by tunnelRebuildLock.
 	labelTooLongNotes map[string]struct{}
 
-	// databaseUnsynced is set when this start created the database file.
-	// Until the first sync with the backend fills it, an empty database says
-	// nothing about which containers are orphans: an agent that opened the
-	// wrong database path would otherwise remove every app container.
-	databaseUnsynced atomic.Bool
+	// listedContainers holds the container and compose project names of the
+	// apps on the backend's last list, nil until this start got one (see
+	// keepUnknownContainer).
+	listedContainers atomic.Pointer[map[string]bool]
 }
 
-// MarkDatabaseUnsynced suspends the orphaned-container cleanup until
-// MarkDatabaseSynced (see databaseUnsynced).
-func (am *AppManager) MarkDatabaseUnsynced() { am.databaseUnsynced.Store(true) }
-
 // MarkDatabaseSynced records that the database now holds the backend's
-// requested app states, so orphans can be told apart again.
-func (am *AppManager) MarkDatabaseSynced() { am.databaseUnsynced.Store(false) }
+// requested app states, so the next start can tell orphans apart without a
+// list. If the mark on disk cannot be removed, the next start waits for its
+// list first, and the next connect tries again.
+func (am *AppManager) MarkDatabaseSynced() {
+	if err := am.AppStore.MarkDatabaseSynced(); err != nil {
+		log.Error().Stack().Err(err).Msg("failed to mark the app database as synced; the next start keeps orphaned containers until it gets the list of apps")
+	}
+}
 
 // Retry pacing for a tunnel that failed to come up: a proxy frps will not
 // accept, or an add that failed outright (REtunnel refusing the remote port,
@@ -1344,9 +1345,45 @@ func IsInvalidOfflineTransition(app *common.App, payload common.TransitionPayloa
 // back to a compose app.
 const composeProjectLabel = "com.docker.compose.project"
 
+// rememberListedApps takes the apps of the backend's list, of both stages, for
+// keepUnknownContainer. A stop or a removal takes the container away, so an app
+// the backend wants PRESENT, REMOVED or UNINSTALLED keeps none. With every
+// other target it does, BUILT and PUBLISHED too: the container of an app the
+// database knows also runs on in those states.
+func (am *AppManager) rememberListedApps(remotePayloads []common.TransitionPayload) {
+	listed := make(map[string]bool)
+	for _, payload := range remotePayloads {
+		if devStopOutstanding(payload.RequestedState, common.RUNNING) {
+			continue
+		}
+		listed[common.BuildContainerName(payload.Stage, payload.AppKey, payload.AppName)] = true
+		listed[common.NormalizeComposeProjectName(
+			common.BuildComposeContainerName(payload.Stage, payload.AppKey, payload.AppName))] = true
+	}
+	am.listedContainers.Store(&listed)
+}
+
+// keepUnknownContainer reports whether the container or compose project of an
+// app that is not in the database stays: it does when the backend's last list
+// names the app. The database can lack a listed app: the sync adds no DEV app
+// (UpdateLocalRequestedAppStatesWithRemote), and a PROD app may have failed to
+// be stored. Until this start got a list, only the containers of DEV apps stay.
+func (am *AppManager) keepUnknownContainer(name string) bool {
+	listed := am.listedContainers.Load()
+	if listed == nil {
+		return strings.HasPrefix(name, "dev_")
+	}
+	return (*listed)[name]
+}
+
 func (am *AppManager) CleanupOrphanedContainers() error {
-	if am.databaseUnsynced.Load() {
-		log.Warn().Msg("Not cleaning up orphaned containers: the app database was created by this start and has not been synced with the backend yet")
+	// A database that was never synced says nothing about which containers are
+	// orphans: an agent that opened the wrong database path would otherwise
+	// remove every app container. Once this start has the backend's list, the
+	// list decides, also when an app on it cannot be stored: the containers of
+	// the listed apps stay (keepUnknownContainer).
+	if am.AppStore.DatabaseUnsynced() && am.listedContainers.Load() == nil {
+		log.Warn().Msg("Not cleaning up orphaned containers: the app database has not been synced with the backend, and this start has no list of apps yet")
 		return nil
 	}
 	log.Info().Msg("🧹 Cleaning up orphaned containers not in database...")
@@ -1384,7 +1421,8 @@ func (am *AppManager) CleanupOrphanedContainers() error {
 	// Check each container
 	for _, cont := range containers {
 		if project := cont.Labels[composeProjectLabel]; project != "" {
-			if expectedProjects[common.NormalizeComposeProjectName(project)] {
+			if expectedProjects[common.NormalizeComposeProjectName(project)] ||
+				am.keepUnknownContainer(common.NormalizeComposeProjectName(project)) {
 				continue
 			}
 
@@ -1416,7 +1454,7 @@ func (am *AppManager) CleanupOrphanedContainers() error {
 			}
 
 			// If it's our container but not in database, remove it
-			if !expectedContainers[cleanName] {
+			if !expectedContainers[cleanName] && !am.keepUnknownContainer(cleanName) {
 				am.removeOrphanedContainer(ctx, cont.ID, cleanName)
 				break
 			}
@@ -1457,6 +1495,7 @@ func (am *AppManager) removeOrphanedContainer(ctx context.Context, containerID s
 
 func (am *AppManager) CleanupOrphanedAppsFromDatabase(remotePayloads []common.TransitionPayload) error {
 	log.Info().Msg("🧹 Syncing database with backend and cleaning up orphaned apps...")
+	am.rememberListedApps(remotePayloads)
 
 	// Create a map of apps that should exist (from backend)
 	expectedApps := make(map[string]bool)
@@ -1899,10 +1938,12 @@ func (am *AppManager) EnsureRemoteRequestedStates() error {
 
 // UpdateLocalRequestedAppStatesWithRemote is responsible for updating the local database with fetched requested states.
 // The local database will be updated with the fetched requested states. In case an app state does not exist yet locally, one will be created.
+// An app that cannot be stored does not hold up the apps after it; the error names every one that failed.
 func (am *AppManager) UpdateLocalRequestedAppStatesWithRemote(newestPayloads []common.TransitionPayload) error {
 	log.Debug().Msg("Updating local requested app states with remote")
 
 	log.Info().Msgf("Found %d app states, updating local database with new requested states..", len(newestPayloads))
+	var errs []error
 	for i := range newestPayloads {
 		payload := newestPayloads[i]
 
@@ -1913,14 +1954,15 @@ func (am *AppManager) UpdateLocalRequestedAppStatesWithRemote(newestPayloads []c
 		if payload.Stage == common.PROD {
 			err := am.CreateOrUpdateApp(payload)
 			if err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("%s (%s): %w", payload.AppName, payload.Stage, err))
 			}
 			continue
 		}
 
 		app, err := am.AppStore.GetApp(payload.AppKey, payload.Stage)
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("%s (%s): %w", payload.AppName, payload.Stage, err))
+			continue
 		}
 		if app == nil {
 			continue
@@ -1933,7 +1975,7 @@ func (am *AppManager) UpdateLocalRequestedAppStatesWithRemote(newestPayloads []c
 			log.Info().Str("app", payload.AppName).Msgf("Applying %s requested in the cloud to the running DEV app", payload.RequestedState)
 			err := am.CreateOrUpdateApp(payload)
 			if err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("%s (%s): %w", payload.AppName, payload.Stage, err))
 			}
 			continue
 		}
@@ -1945,7 +1987,7 @@ func (am *AppManager) UpdateLocalRequestedAppStatesWithRemote(newestPayloads []c
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // adoptRemoteDevPorts takes a development run's port rules from the cloud's

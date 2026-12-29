@@ -682,6 +682,50 @@ func (_c *Database_Init_Call) RunAndReturn(run func() error) *Database_Init_Call
 	return _c
 }
 
+// MarkSynced provides a mock function for the type Database
+func (_mock *Database) MarkSynced() error {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for MarkSynced")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func() error); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Database_MarkSynced_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'MarkSynced'
+type Database_MarkSynced_Call struct {
+	*mock.Call
+}
+
+// MarkSynced is a helper method to define mock.On call
+func (_e *Database_Expecter) MarkSynced() *Database_MarkSynced_Call {
+	return &Database_MarkSynced_Call{Call: _e.mock.On("MarkSynced")}
+}
+
+func (_c *Database_MarkSynced_Call) Run(run func()) *Database_MarkSynced_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *Database_MarkSynced_Call) Return(err error) *Database_MarkSynced_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Database_MarkSynced_Call) RunAndReturn(run func() error) *Database_MarkSynced_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // QueueTask provides a mock function for the type Database
 func (_mock *Database) QueueTask(task func()) {
 	_mock.Called(task)
@@ -719,6 +763,50 @@ func (_c *Database_QueueTask_Call) Return() *Database_QueueTask_Call {
 
 func (_c *Database_QueueTask_Call) RunAndReturn(run func(task func())) *Database_QueueTask_Call {
 	_c.Run(run)
+	return _c
+}
+
+// Unsynced provides a mock function for the type Database
+func (_mock *Database) Unsynced() bool {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Unsynced")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func() bool); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// Database_Unsynced_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Unsynced'
+type Database_Unsynced_Call struct {
+	*mock.Call
+}
+
+// Unsynced is a helper method to define mock.On call
+func (_e *Database_Expecter) Unsynced() *Database_Unsynced_Call {
+	return &Database_Unsynced_Call{Call: _e.mock.On("Unsynced")}
+}
+
+func (_c *Database_Unsynced_Call) Run(run func()) *Database_Unsynced_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *Database_Unsynced_Call) Return(b bool) *Database_Unsynced_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *Database_Unsynced_Call) RunAndReturn(run func() bool) *Database_Unsynced_Call {
+	_c.Call.Return(run)
 	return _c
 }
 

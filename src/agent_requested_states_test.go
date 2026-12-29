@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"reagent/common"
-	"strings"
+	"reagent/testutil/testlog"
 	"testing"
 
 	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,14 +15,10 @@ import (
 // them: the environment, the compose file and the sign-in at a registry are
 // the app's own.
 func TestRequestedAppStatesAreLoggedWithoutTheAppsContent(t *testing.T) {
-	prevLogger, prevLevel := log.Logger, zerolog.GlobalLevel()
-	t.Cleanup(func() {
-		log.Logger = prevLogger
-		zerolog.SetGlobalLevel(prevLevel)
-	})
+	prevLevel := zerolog.GlobalLevel()
+	t.Cleanup(func() { zerolog.SetGlobalLevel(prevLevel) })
 	// Not through SetupLogger: its file stays open, and Windows does not delete an open file.
-	var logged bytes.Buffer
-	log.Logger = zerolog.New(&logged)
+	logged := testlog.Capture(t)
 	zerolog.SetGlobalLevel(zerolog.DebugLevel)
 
 	compose := map[string]any{"services": map[string]any{"db": map[string]any{
@@ -46,10 +40,10 @@ func TestRequestedAppStatesAreLoggedWithoutTheAppsContent(t *testing.T) {
 		{AppKey: 8, AppName: "gateway", Stage: common.DEV, RequestedState: common.PRESENT},
 	})
 
-	assert.NotContains(t, logged.String(), "made-up")
+	assert.NotContains(t, logged(), "made-up")
 
 	var line map[string]any
-	require.NoError(t, json.Unmarshal(logged.Bytes(), &line))
+	require.NoError(t, json.Unmarshal([]byte(logged()), &line))
 	assert.Equal(t, "Backend returned requested app states", line["message"])
 	assert.EqualValues(t, 2, line["count"])
 	assert.Equal(t, []any{
@@ -59,12 +53,12 @@ func TestRequestedAppStatesAreLoggedWithoutTheAppsContent(t *testing.T) {
 }
 
 func TestNoRequestedAppStatesAreLoggedAsNone(t *testing.T) {
-	prevLogger := log.Logger
-	t.Cleanup(func() { log.Logger = prevLogger })
-	var out strings.Builder
-	log.Logger = zerolog.New(&out)
+	logged := testlog.Capture(t)
 
 	logRequestedAppStates(nil)
 
-	assert.JSONEq(t, `{"level":"info","count":0,"apps":[],"message":"Backend returned requested app states"}`, out.String())
+	var line map[string]any
+	require.NoError(t, json.Unmarshal([]byte(logged()), &line))
+	delete(line, "time")
+	assert.Equal(t, map[string]any{"level": "info", "count": 0.0, "apps": []any{}, "message": "Backend returned requested app states"}, line)
 }
