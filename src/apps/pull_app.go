@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reagent/common"
 	"reagent/errdefs"
+	"reflect"
 )
 
 // pullComposeImages downloads the given services' images (all services when
@@ -113,7 +114,53 @@ func (sm *StateMachine) pullComposeApp(payload common.TransitionPayload, app *co
 		return err
 	}
 
-	return sm.setState(app, common.PRESENT)
+	// The definition that was pulled is the newest release's where the two are
+	// the same (for an app that is not on the device the platform hands the
+	// newest one, where that is a compose release).
+	pulledNewest := payload.NewDockerCompose != nil && composeDefinitionsEqual(payload.DockerCompose, payload.NewDockerCompose)
+	return sm.presentAfterPull(payload, app, pulledNewest)
+}
+
+// composeDefinitionsEqual tells whether two compose definitions of a payload
+// say the same.
+func composeDefinitionsEqual(a, b map[string]interface{}) bool {
+	return reflect.DeepEqual(a, b)
+}
+
+// presentAfterPull ends a download: the app is PRESENT. A download gets the
+// newest release (pulledNewest: and nothing else), which is another one than
+// the installation names when a release was published after the app was
+// requested for the device, such as for a device that was offline then. The
+// device then runs the newest one, and says so the way an update does: the
+// version and release are the app's from here on, the report of PRESENT
+// carries the release (PENDING_REMOTE_CONFIRMATION), and the stored requested
+// state names the version as the present one. Without that the app was
+// started with the tag of the old version, which was never pulled, and the
+// platform went on showing the old release.
+func (sm *StateMachine) presentAfterPull(payload common.TransitionPayload, app *common.App, pulledNewest bool) error {
+	installedOther := pulledNewest && payload.Stage == common.PROD &&
+		payload.NewestVersion != "" && payload.NewestVersion != payload.PresentVersion
+	if installedOther {
+		app.StateLock.Lock()
+		app.Version = payload.NewestVersion
+		// A platform that names no release of the newest version gets no
+		// report of one; the app still starts with what was pulled.
+		if payload.NewReleaseKey != 0 {
+			app.ReleaseKey = payload.NewReleaseKey
+			app.UpdateStatus = common.PENDING_REMOTE_CONFIRMATION
+		}
+		app.StateLock.Unlock()
+	}
+
+	err := sm.setState(app, common.PRESENT)
+	if err != nil {
+		return err
+	}
+
+	if installedOther {
+		return sm.persistPostUpdateRequestedState(payload, app)
+	}
+	return nil
 }
 
 func (sm *StateMachine) pullApp(payload common.TransitionPayload, app *common.App) error {
@@ -184,10 +231,7 @@ func (sm *StateMachine) pullApp(payload common.TransitionPayload, app *common.Ap
 		return writeErr
 	}
 
-	err = sm.setState(app, common.PRESENT)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	// The image of NewestVersion was pulled; it is the newest release where
+	// that is a single-image one.
+	return sm.presentAfterPull(payload, app, payload.NewDockerCompose == nil)
 }

@@ -1068,6 +1068,18 @@ func (sm *StateMachine) computeContainerConfigs(payload common.TransitionPayload
 			if pullErr != nil {
 				return nil, nil, pullErr
 			}
+			// The pull got the newest release, which can be another one than
+			// the installation named (presentAfterPull): the app starts as
+			// what is on the device now, with that release's image and
+			// privileged access.
+			app.StateLock.Lock()
+			installed := app.Version
+			app.StateLock.Unlock()
+			if installed != "" && installed != version {
+				version = installed
+				payload = asInstalledNewest(payload, version)
+				fullImageNameWithTag = prodImageFor(sm.reswarmConfigFor(payload), payload, version)
+			}
 			// the name the pull got the version under (pullProdImage can
 			// fall back to the agent's own)
 			if pulled := installedProdImage(sm.withInstalledImage(payload), version); pulled != "" {

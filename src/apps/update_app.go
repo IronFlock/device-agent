@@ -177,9 +177,22 @@ func (sm *StateMachine) updateLegacyApp(payload common.TransitionPayload, app *c
 // update began with. The sync after the update reads the row, so it must find
 // the newest list there.
 func (sm *StateMachine) persistPostUpdateRequestedState(payload common.TransitionPayload, app *common.App) error {
-	payload.NewestVersion = app.Version
-	payload.PresentVersion = app.Version
-	payload.Version = app.Version
+	payload = asInstalledNewest(payload, app.Version)
+
+	app.StateLock.Lock()
+	payload.RequestedState = app.RequestedState
+	app.StateLock.Unlock()
+
+	return sm.StateObserver.AppStore.UpdateLocalRequestedStateAfterUpdate(payload)
+}
+
+// asInstalledNewest is payload once the device has installed, as version, the
+// release the payload names as the newest: what it says of the present release
+// is then what it said of the newest one.
+func asInstalledNewest(payload common.TransitionPayload, version string) common.TransitionPayload {
+	payload.NewestVersion = version
+	payload.PresentVersion = version
+	payload.Version = version
 	// The installed version's image name goes with it: the app starts with it,
 	// also offline, until the next sync names it again.
 	payload.PresentImageName = payload.NewImageName
@@ -193,12 +206,7 @@ func (sm *StateMachine) persistPostUpdateRequestedState(payload common.Transitio
 	payload.DockerCompose = payload.NewDockerCompose
 	// The privileged access travels with the release it was granted for.
 	payload.Privileged = payload.NewPrivileged
-
-	app.StateLock.Lock()
-	payload.RequestedState = app.RequestedState
-	app.StateLock.Unlock()
-
-	return sm.StateObserver.AppStore.UpdateLocalRequestedStateAfterUpdate(payload)
+	return payload
 }
 
 // composeTransitionErr classifies an error from a cancelable compose command.

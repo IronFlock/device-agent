@@ -51,6 +51,21 @@ func (am *AppStore) GetRequestedStates() ([]common.TransitionPayload, error) {
 	return am.database.GetRequestedStates()
 }
 
+// ErrDatabaseUnsynced: see InstalledRequestedStates.
+var ErrDatabaseUnsynced = errors.New("the app database has not been synced with the backend yet")
+
+// InstalledRequestedStates is GetRequestedStates for a caller that removes
+// what belongs to no listed app (the disk guard: volumes, app images). A
+// database that was never synced lists no app, or not all of them, whatever is
+// installed on the device: it answers ErrDatabaseUnsynced instead of a list
+// that would make every app's data look left over.
+func (am *AppStore) InstalledRequestedStates() ([]common.TransitionPayload, error) {
+	if am.database.Unsynced() {
+		return nil, ErrDatabaseUnsynced
+	}
+	return am.database.GetRequestedStates()
+}
+
 func (am *AppStore) GetRequestedState(appKey uint64, stage common.Stage) (common.TransitionPayload, error) {
 	return am.database.GetRequestedState(appKey, stage)
 }
