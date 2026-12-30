@@ -175,7 +175,9 @@ type Config struct {
 	// InstalledAppNames returns the names of ALL locally known apps (stopped
 	// ones included); their compose volumes are never removed. An error means
 	// the installed set is unknown — compose volumes are then not touched at
-	// all rather than treated as orphaned.
+	// all rather than treated as orphaned. The agent answers with an error
+	// too while its app database was never synced with the backend: such a
+	// database lists no app, whatever is installed.
 	InstalledAppNames func() ([]string, error)
 	// AppImageRegistry is the registry app images are pulled from (the
 	// device's docker_registry_url, e.g. "localhost:15001/"). It gates the
@@ -186,7 +188,8 @@ type Config struct {
 	// needs: for each locally known app, its present and newest version in both
 	// stages, and the images of its Compose definitions. Anything else under
 	// AppImageRegistry is a superseded leftover. An error means the wanted set
-	// is unknown — no app image is then touched.
+	// is unknown — no app image is then touched. As for InstalledAppNames, a
+	// database that was never synced is such an error.
 	WantedAppImages func() (map[string]bool, error)
 	// OnRecover is called once when the device leaves EMERGENCY (every
 	// filesystem apps can fill back at its warn floor), to reinstate the

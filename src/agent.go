@@ -415,17 +415,10 @@ func NewAgent(generalConfig *config.Config) (agent *Agent) {
 			AppsBuildDir:   cliArgs.AppsBuildDir,
 			// Volumes of every locally known app (stopped included) are
 			// protected from the volume pruning; an error keeps the guard away
-			// from compose volumes entirely.
+			// from compose volumes entirely. A database that was never synced
+			// with the backend is such an error: it knows no app, or not all.
 			InstalledAppNames: func() ([]string, error) {
-				payloads, err := appStore.GetRequestedStates()
-				if err != nil {
-					return nil, err
-				}
-				names := make([]string, 0, len(payloads))
-				for _, p := range payloads {
-					names = append(names, p.AppName)
-				}
-				return names, nil
+				return diskGuardInstalledAppNames(&appStore)
 			},
 			// Superseded app images are reclaimed only when this registry is
 			// local to the device (an appliance's on-box registry), where a
@@ -435,13 +428,10 @@ func NewAgent(generalConfig *config.Config) (agent *Agent) {
 			// Every image reference the device still needs: present AND newest
 			// version per stage, so a reclaim that races an in-flight update
 			// cannot delete the version being pulled or the one still running,
-			// and the images of the apps' Compose definitions.
+			// and the images of the apps' Compose definitions. Unknown, and so
+			// no image touched, while the database was never synced.
 			WantedAppImages: func() (map[string]bool, error) {
-				payloads, err := appStore.GetRequestedStates()
-				if err != nil {
-					return nil, err
-				}
-				return apps.WantedAppImages(generalConfig.ReswarmConfig, payloads), nil
+				return diskGuardWantedAppImages(&appStore, generalConfig.ReswarmConfig)
 			},
 			// On recovery, reinstate the apps' requested states (which were
 			// stopped/blocked during the emergency), and reconcile every app's
@@ -742,4 +732,29 @@ func acquireFrpcWithin(acquire func() error, wait time.Duration) error {
 	case <-time.After(wait):
 		return fmt.Errorf("frpc not acquired within %s; starting the tunnel client with the frpc on disk", wait)
 	}
+}
+
+// diskGuardInstalledAppNames and diskGuardWantedAppImages tell the disk guard
+// what the device's apps still need (diskguard.Config). Both read the app
+// database, and both fail while it was never synced with the backend
+// (store.ErrDatabaseUnsynced): the guard removes what no listed app needs, and
+// such a database lists no app whatever is installed.
+func diskGuardInstalledAppNames(appStore *store.AppStore) ([]string, error) {
+	payloads, err := appStore.InstalledRequestedStates()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(payloads))
+	for _, p := range payloads {
+		names = append(names, p.AppName)
+	}
+	return names, nil
+}
+
+func diskGuardWantedAppImages(appStore *store.AppStore, reswarmConfig *config.ReswarmConfig) (map[string]bool, error) {
+	payloads, err := appStore.InstalledRequestedStates()
+	if err != nil {
+		return nil, err
+	}
+	return apps.WantedAppImages(reswarmConfig, payloads), nil
 }
